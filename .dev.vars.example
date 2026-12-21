@@ -1,0 +1,2 @@
+# Local-only development values. Never commit real credentials.
+# AUTH_SECRET=replace-with-a-long-random-local-secret
