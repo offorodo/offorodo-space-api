@@ -26,7 +26,7 @@ function error(code: string, message: string, status: number, headers: HeadersIn
   return json({ error: { code, message } }, status, headers);
 }
 function allowedOrigins(env: Env) {
-  return (env.ALLOWED_ORIGINS ?? "").split(",").map((v) => v.trim()).filter(Boolean);
+  return (env.ALLOWED_ORIGINS ?? "").split(",").map((v) => v.trim()).filter((v) => Boolean(v) && v !== "*");
 }
 function randomToken(bytes = 32): string {
   const data = crypto.getRandomValues(new Uint8Array(bytes));
