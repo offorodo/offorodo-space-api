@@ -207,7 +207,76 @@ export default {
       }
     } else {
       const notesMatch = url.pathname.match(/^\/api\/v1\/vaults\/([^/]+)\/notes$/);
-      if (url.pathname === "/api/v1/public/projects" && request.method === "GET") {
+      if (url.pathname === "/api/v1/bookmarks" && request.method === "GET") {
+        const session = await currentSession(request, env);
+        if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+        else {
+          const rows = await env.DB.prepare(`SELECT id,title,url,description,tags_json,visibility,category,sort_order,created_at,updated_at
+            FROM bookmarks WHERE user_id=? AND deleted_at IS NULL ORDER BY sort_order ASC, updated_at DESC LIMIT 300`).bind(session.user_id).all();
+          response = json({ data: rows.results });
+        }
+      } else if (url.pathname === "/api/v1/bookmarks" && request.method === "POST") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const body = await bodyJson(request);
+          const title = typeof body?.title === "string" ? body.title.trim() : "";
+          const target = typeof body?.url === "string" ? body.url.trim() : "";
+          const validUrl = (value: string) => { try { const parsed = new URL(value); return parsed.protocol === "https:" || parsed.protocol === "http:"; } catch { return false; } };
+          const visibility = body?.visibility === "public" || body?.visibility === "unlisted" ? body.visibility : "private";
+          const tags = Array.isArray(body?.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 30) : [];
+          if (!title || title.length > 200 || !validUrl(target)) response = error("validation_failed", "Enter a title and valid HTTP(S) URL.", 422);
+          else {
+            const bookmarkId = id("bkm");
+            const now = new Date().toISOString();
+            const description = typeof body?.description === "string" ? body.description.slice(0, 2000) : "";
+            const category = typeof body?.category === "string" && body.category.trim() ? body.category.trim().slice(0, 80) : "General";
+            await env.DB.prepare(`INSERT INTO bookmarks (id,user_id,title,url,description,tags_json,visibility,category,created_at,updated_at)
+              VALUES (?,?,?,?,?,?,?,?,?,?)`).bind(bookmarkId, checked.session.user_id, title, target, description, JSON.stringify(tags), visibility, category, now, now).run();
+            response = json({ data: { id: bookmarkId, title, url: target, description, tags_json: JSON.stringify(tags), visibility, category, sort_order: 0, created_at: now, updated_at: now } }, 201);
+          }
+        }
+      } else if (url.pathname.startsWith("/api/v1/bookmarks/") && request.method === "PATCH") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const bookmarkId = url.pathname.slice("/api/v1/bookmarks/".length);
+          const existing = await env.DB.prepare("SELECT * FROM bookmarks WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(bookmarkId, checked.session.user_id).first<Record<string, unknown>>();
+          const body = await bodyJson(request);
+          if (!existing) response = error("not_found", "Bookmark not found.", 404);
+          else if (!body) response = error("validation_failed", "A JSON object is required.", 422);
+          else {
+            const title = typeof body.title === "string" ? body.title.trim() : String(existing.title);
+            const target = typeof body.url === "string" ? body.url.trim() : String(existing.url);
+            const validUrl = (value: string) => { try { const parsed = new URL(value); return parsed.protocol === "https:" || parsed.protocol === "http:"; } catch { return false; } };
+            const visibility = ["private","unlisted","public"].includes(String(body.visibility)) ? String(body.visibility) : String(existing.visibility);
+            const tags = Array.isArray(body.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 30) : JSON.parse(String(existing.tags_json)) as string[];
+            if (!title || title.length > 200 || !validUrl(target)) response = error("validation_failed", "Enter a title and valid HTTP(S) URL.", 422);
+            else {
+              const now = new Date().toISOString();
+              const description = typeof body.description === "string" ? body.description.slice(0, 2000) : String(existing.description ?? "");
+              const category = typeof body.category === "string" ? body.category.trim().slice(0, 80) || "General" : String(existing.category ?? "General");
+              const sortOrder = Number.isInteger(body.sort_order) ? Number(body.sort_order) : Number(existing.sort_order ?? 0);
+              await env.DB.prepare(`UPDATE bookmarks SET title=?,url=?,description=?,tags_json=?,visibility=?,category=?,sort_order=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL`)
+                .bind(title,target,description,JSON.stringify(tags),visibility,category,sortOrder,now,bookmarkId,checked.session.user_id).run();
+              response = json({ data: { id: bookmarkId,title,url:target,description,tags_json:JSON.stringify(tags),visibility,category,sort_order:sortOrder,created_at:existing.created_at,updated_at:now } });
+            }
+          }
+        }
+      } else if (url.pathname.startsWith("/api/v1/bookmarks/") && request.method === "DELETE") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const bookmarkId = url.pathname.slice("/api/v1/bookmarks/".length);
+          const now = new Date().toISOString();
+          const result = await env.DB.prepare("UPDATE bookmarks SET deleted_at=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(now,now,bookmarkId,checked.session.user_id).run();
+          response = result.meta.changes ? new Response(null,{status:204,headers:{"cache-control":"no-store"}}) : error("not_found","Bookmark not found.",404);
+        }
+      } else if (url.pathname === "/api/v1/public/bookmarks" && request.method === "GET") {
+        const rows = await env.DB.prepare(`SELECT id,title,url,description,tags_json,category,sort_order,created_at,updated_at
+          FROM bookmarks WHERE visibility='public' AND deleted_at IS NULL ORDER BY sort_order ASC,updated_at DESC LIMIT 100`).all();
+        response = json({ data: rows.results });
+      } else if (url.pathname === "/api/v1/public/projects" && request.method === "GET") {
         const rows = await env.DB.prepare(`SELECT id,title,description,url,repository_url,preview_url,category,tags_json,sort_order,created_at,updated_at
           FROM projects WHERE visibility='public' AND deleted_at IS NULL ORDER BY sort_order ASC, updated_at DESC LIMIT 100`).all();
         response = json({ data: rows.results });
