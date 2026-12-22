@@ -9,9 +9,10 @@ Cloudflare Worker API and D1 metadata store for Offorodo Space.
 - Login throttling and failed-login audit events.
 - User-owned vault listing/creation and basic Markdown note creation/list/detail.
 - Private-first project CRUD with per-project private/unlisted/public visibility and a public-only project listing endpoint.
+- Private-first bookmark CRUD with categories, tags, visibility and a public-only bookmark listing endpoint.
 - Real frontend API adapter and a basic notes screen are in the frontend repository's matching feature branch.
 
-Not implemented yet: homepage section curation, full public page publishing, private recipient sharing, gallery management, file-byte storage, Telegram adapter, note editing/deletion, full worker protocol, backups, and production deployment. Project management endpoints are implemented, but the new 0004_projects migration must be applied to D1 before the project screen can work. Do not describe these as available.
+Not implemented yet: homepage section curation, full public page publishing, private recipient sharing, gallery management, file-byte storage, Telegram adapter, note editing/deletion, full worker protocol, backups, and production deployment. Project and bookmark management endpoints are implemented, but migrations 0004_projects.sql and 0005_bookmarks_library.sql must be applied to D1 before those screens can work. Do not describe these as available.
 
 ## Local development
 
