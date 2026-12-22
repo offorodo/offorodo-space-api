@@ -207,7 +207,107 @@ export default {
       }
     } else {
       const notesMatch = url.pathname.match(/^\/api\/v1\/vaults\/([^/]+)\/notes$/);
-      if (url.pathname === "/api/v1/bookmarks" && request.method === "GET") {
+      const collectionMatch = url.pathname.match(/^\/api\/v1\/collections\/([^/]+)$/);
+      const collectionItemMatch = url.pathname.match(/^\/api\/v1\/collections\/([^/]+)\/items(?:\/([^/]+)\/([^/]+))?$/);
+      if (url.pathname === "/api/v1/collections" && request.method === "GET") {
+        const session = await currentSession(request, env);
+        if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+        else {
+          const rows = await env.DB.prepare("SELECT id,title,description,visibility,sort_order,created_at,updated_at FROM collections WHERE user_id=? AND deleted_at IS NULL ORDER BY sort_order,updated_at DESC LIMIT 200").bind(session.user_id).all();
+          response = json({ data: rows.results });
+        }
+      } else if (url.pathname === "/api/v1/collections" && request.method === "POST") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const body = await bodyJson(request);
+          const title = typeof body?.title === "string" ? body.title.trim() : "";
+          if (!title || title.length > 160) response = error("validation_failed","Collection title is required (160 characters maximum).",422);
+          else {
+            const collectionId=id("col"), now=new Date().toISOString();
+            const description=typeof body?.description==="string"?body.description.slice(0,2000):"";
+            await env.DB.prepare("INSERT INTO collections (id,user_id,title,description,created_at,updated_at) VALUES (?,?,?,?,?,?)").bind(collectionId,checked.session.user_id,title,description,now,now).run();
+            response=json({data:{id:collectionId,title,description,visibility:"private",sort_order:0,created_at:now,updated_at:now}},201);
+          }
+        }
+      } else if (collectionItemMatch && collectionItemMatch[2] && request.method === "DELETE") {
+        const checked=await requireMutation(request,env);
+        if(checked.response) response=checked.response;
+        else {
+          const [collectionId,itemType,itemId]=collectionItemMatch.slice(1);
+          const owned=await env.DB.prepare("SELECT id FROM collections WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(collectionId,checked.session.user_id).first();
+          if(!owned) response=error("not_found","Collection not found.",404);
+          else {
+            const result=await env.DB.prepare("DELETE FROM collection_items WHERE collection_id=? AND item_type=? AND item_id=?").bind(collectionId,itemType,itemId).run();
+            response=result.meta.changes?new Response(null,{status:204,headers:{"cache-control":"no-store"}}):error("not_found","Collection item not found.",404);
+          }
+        }
+      } else if (collectionItemMatch && !collectionItemMatch[2] && request.method === "POST") {
+        const checked=await requireMutation(request,env);
+        if(checked.response) response=checked.response;
+        else {
+          const collectionId=collectionItemMatch[1];
+          const body=await bodyJson(request);
+          const itemType=body?.item_type;
+          const itemId=typeof body?.item_id==="string"?body.item_id:"";
+          const owned=await env.DB.prepare("SELECT id FROM collections WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(collectionId,checked.session.user_id).first();
+          let itemOwned:unknown=null;
+          if(itemType==="project") itemOwned=await env.DB.prepare("SELECT id FROM projects WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(itemId,checked.session.user_id).first();
+          else if(itemType==="bookmark") itemOwned=await env.DB.prepare("SELECT id FROM bookmarks WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(itemId,checked.session.user_id).first();
+          else if(itemType==="note") itemOwned=await env.DB.prepare("SELECT f.id FROM files f JOIN vaults v ON v.id=f.vault_id WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NULL AND f.kind='file' AND lower(f.name) LIKE '%.md'").bind(itemId,checked.session.user_id).first();
+          if(!owned) response=error("not_found","Collection not found.",404);
+          else if(!["project","bookmark","note"].includes(String(itemType)) || !itemId || !itemOwned) response=error("validation_failed","Choose an item that belongs to your vault.",422);
+          else {
+            try {
+              await env.DB.prepare("INSERT INTO collection_items (collection_id,item_type,item_id) VALUES (?,?,?)").bind(collectionId,itemType,itemId).run();
+              response=json({data:{collection_id:collectionId,item_type:itemType,item_id:itemId}},201);
+            } catch { response=error("conflict","This item is already in the collection.",409); }
+          }
+        }
+      } else if (collectionMatch && request.method === "GET") {
+        const session=await currentSession(request,env);
+        if(!session) response=error("unauthenticated","Sign in to continue.",401);
+        else {
+          const collection=await env.DB.prepare("SELECT id,title,description,visibility,sort_order,created_at,updated_at FROM collections WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(collectionMatch[1],session.user_id).first();
+          if(!collection) response=error("not_found","Collection not found.",404);
+          else {
+            const items=await env.DB.prepare(`SELECT ci.item_type,ci.item_id,ci.sort_order,ci.created_at,
+              CASE ci.item_type WHEN 'project' THEN (SELECT title FROM projects WHERE id=ci.item_id AND user_id=? AND deleted_at IS NULL)
+                WHEN 'bookmark' THEN (SELECT title FROM bookmarks WHERE id=ci.item_id AND user_id=? AND deleted_at IS NULL)
+                WHEN 'note' THEN (SELECT name FROM files WHERE id=ci.item_id AND deleted_at IS NULL) END AS item_title
+              FROM collection_items ci WHERE ci.collection_id=? ORDER BY ci.sort_order,ci.created_at DESC`).bind(session.user_id,session.user_id,collectionMatch[1]).all();
+            response=json({data:{...collection,items:items.results.filter(item=>item.item_title)}});
+          }
+        }
+      } else if (collectionMatch && request.method === "PATCH") {
+        const checked=await requireMutation(request,env);
+        if(checked.response) response=checked.response;
+        else {
+          const existing=await env.DB.prepare("SELECT * FROM collections WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(collectionMatch[1],checked.session.user_id).first<Record<string,unknown>>();
+          const body=await bodyJson(request);
+          if(!existing) response=error("not_found","Collection not found.",404);
+          else if(!body) response=error("validation_failed","A JSON object is required.",422);
+          else {
+            const title=typeof body.title==="string"?body.title.trim():String(existing.title);
+            const description=typeof body.description==="string"?body.description.slice(0,2000):String(existing.description??"");
+            const visibility=["private","unlisted","public"].includes(String(body.visibility))?String(body.visibility):String(existing.visibility);
+            if(!title||title.length>160) response=error("validation_failed","Collection title is required.",422);
+            else {
+              const now=new Date().toISOString();
+              await env.DB.prepare("UPDATE collections SET title=?,description=?,visibility=?,updated_at=? WHERE id=? AND user_id=?").bind(title,description,visibility,now,collectionMatch[1],checked.session.user_id).run();
+              response=json({data:{id:collectionMatch[1],title,description,visibility,sort_order:existing.sort_order,created_at:existing.created_at,updated_at:now}});
+            }
+          }
+        }
+      } else if (collectionMatch && request.method === "DELETE") {
+        const checked=await requireMutation(request,env);
+        if(checked.response) response=checked.response;
+        else {
+          const now=new Date().toISOString();
+          const result=await env.DB.prepare("UPDATE collections SET deleted_at=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(now,now,collectionMatch[1],checked.session.user_id).run();
+          response=result.meta.changes?new Response(null,{status:204,headers:{"cache-control":"no-store"}}):error("not_found","Collection not found.",404);
+        }
+      } else if (url.pathname === "/api/v1/bookmarks" && request.method === "GET") {
         const session = await currentSession(request, env);
         if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
         else {
