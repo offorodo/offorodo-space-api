@@ -323,7 +323,16 @@ export default {
           const description = typeof body?.description === "string" ? body.description.trim().slice(0,300) : "";
           if (!title || !description) response = error("validation_failed","Homepage title and description are required.",422);
           else {
-            const config = {title,description,show_projects:body?.show_projects===true,show_bookmarks:body?.show_bookmarks===true,show_collections:body?.show_collections===true};
+            const selectedIds = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 128))].slice(0,100) : [];
+            const config = {
+              title, description,
+              show_projects:body?.show_projects===true,
+              show_bookmarks:body?.show_bookmarks===true,
+              show_collections:body?.show_collections===true,
+              selected_project_ids:selectedIds(body?.selected_project_ids),
+              selected_bookmark_ids:selectedIds(body?.selected_bookmark_ids),
+              selected_collection_ids:selectedIds(body?.selected_collection_ids)
+            };
             await env.DB.prepare("INSERT INTO homepage_config (user_id,config_json,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at").bind(checked.session.user_id,JSON.stringify(config),new Date().toISOString()).run();
             response = json({data:config});
           }
