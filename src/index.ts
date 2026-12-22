@@ -334,6 +334,7 @@ export default {
       } else if (url.pathname.startsWith("/api/")) {
         response = error("not_implemented", "This API route is not available yet.", 501);
       } else response = error("not_found", "Route not found.", 404);
+      }
     }
     const headers = new Headers(response.headers);
     cors.forEach((value, key) => headers.set(key, value));
