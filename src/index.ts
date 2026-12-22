@@ -142,7 +142,7 @@ export default {
         response = error("validation_failed", "Enter a valid username and password.", 422);
       } else if (!env.PASSWORD_PEPPER || env.PASSWORD_PEPPER.length < 32) {
         response = error("server_not_configured", "Authentication is not configured.", 503);
-      } else if (origin && !allowed.includes(origin)) {
+      } else if (!origin || !allowed.includes(origin)) {
         response = error("origin_not_allowed", "This request origin is not allowed.", 403);
       } else {
         const user = await env.DB.prepare("SELECT id, username, role, password_hash FROM users WHERE username = ? COLLATE NOCASE AND status = 'active'").bind(username).first<{id:string;username:string;role:string;password_hash:string|null}>();
