@@ -115,6 +115,8 @@ export function id(prefix: string) { return `${prefix}_${crypto.randomUUID().rep
 /** Drops selected ids that are private, unlisted or deleted before they leave the server. */
 async function publicConfig(env: Env, config: Record<string, unknown>) {
   const result = { ...config };
+  delete result.draft;
+  if (Array.isArray(result.sections)) result.sections = (result.sections as { hidden?: boolean }[]).filter((section) => !section.hidden);
   for (const [key, table] of [["selected_project_ids", "projects"], ["selected_bookmark_ids", "bookmarks"], ["selected_collection_ids", "collections"]]) {
     if (!Array.isArray(result[key])) continue;
     const rows = await env.DB.prepare(`SELECT id FROM ${table} WHERE visibility='public' AND deleted_at IS NULL`).all<{ id: string }>();
@@ -342,8 +344,15 @@ export default {
           if (!title || !description) response = error("validation_failed","Homepage title and description are required.",422);
           else {
             const selectedIds = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 128))].slice(0,100) : [];
+            const stored = await env.DB.prepare("SELECT config_json FROM homepage_config WHERE user_id=?").bind(checked.session.user_id).first<{config_json:string}>();
+            const { draft: oldDraft, ...live } = (stored ? JSON.parse(stored.config_json) : {}) as Record<string, unknown>;
+            const sections = Array.isArray(body?.sections) ? body.sections.slice(0,20).flatMap((value) => {
+              const s = (value ?? {}) as Record<string, unknown>;
+              const heading = typeof s.heading === "string" ? s.heading.trim().slice(0,120) : "";
+              return heading ? [{ id: typeof s.id === "string" && s.id ? s.id.slice(0,64) : id("sec"), heading, body: typeof s.body === "string" ? s.body.slice(0,2000) : "", hidden: s.hidden === true }] : [];
+            }) : (body?.draft === true ? (oldDraft as Record<string, unknown> | undefined)?.sections ?? live.sections : live.sections);
             const config = {
-              title, description,
+              title, description, sections,
               show_projects:body?.show_projects===true,
               show_bookmarks:body?.show_bookmarks===true,
               show_collections:body?.show_collections===true,
@@ -351,7 +360,9 @@ export default {
               selected_bookmark_ids:selectedIds(body?.selected_bookmark_ids),
               selected_collection_ids:selectedIds(body?.selected_collection_ids)
             };
-            await env.DB.prepare("INSERT INTO homepage_config (user_id,config_json,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at").bind(checked.session.user_id,JSON.stringify(config),new Date().toISOString()).run();
+            await env.DB.prepare("INSERT INTO homepage_config (user_id,config_json,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at").bind(checked.session.user_id,JSON.stringify(
+              body?.draft === true ? { ...(stored ? live : {title:"A place for things worth keeping",description:"Projects, notes, photographs and ideas, gathered with care.",show_projects:true,show_bookmarks:false,show_collections:false}), draft: config }
+              : body?.publish === true || !oldDraft ? config : { ...config, draft: oldDraft }),new Date().toISOString()).run();
             response = json({data:config});
           }
         }

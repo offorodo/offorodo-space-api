@@ -76,6 +76,17 @@ describe("privacy", () => {
     expect(config.selected_project_ids).toEqual([shown]);
   });
 
+  it("keeps drafts and hidden sections away from visitors", async () => {
+    const sections = [{ id: "a", heading: "Shown", body: "x" }, { id: "b", heading: "Hidden", body: "y", hidden: true }];
+    await call("PATCH", "/api/v1/homepage", { title: "live", description: "d", sections, publish: true });
+    await call("PATCH", "/api/v1/homepage", { title: "draft", description: "d", sections, draft: true });
+    const seen = (await call("GET", "/api/v1/public/homepage", undefined, false)).data;
+    expect(seen.title).toBe("live");
+    expect(seen.draft).toBeUndefined();
+    expect(seen.sections.map((s: any) => s.heading)).toEqual(["Shown"]);
+    expect((await call("GET", "/api/v1/homepage")).data.draft.title).toBe("draft");
+  });
+
   it("requires a session for every owner route", async () => {
     for (const path of ["/api/v1/overview", "/api/v1/search?q=a", "/api/v1/trash", "/api/v1/activity", "/api/v1/auth/sessions"]) {
       expect((await call("GET", path, undefined, false)).status).toBe(401);
