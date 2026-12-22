@@ -862,7 +862,22 @@ Worker-facing routes (`/api/v1/worker/*`) are specified in `worker-protocol.md`.
 
 ## 18. Implemented vs. proposed
 
+This section is a snapshot of the API handler, not a deployment claim. The OpenAPI
+`x-implemented` flags are the route-level source of truth.
+
 | Area | State |
 |---|---|
-| `/health`, `/api/v1/status`, JSON 404, CORS allow-list, 501 placeholders | Reported by the owner as existing. **Not inspected or verified by this document.** |
-| Everything else in this contract | **Proposed.** |
+| `GET /health`, `GET /api/v1/status` | Implemented in the handler. |
+| `POST /auth/login`, `GET /auth/session`, `POST /auth/logout` | Implemented in the handler with cookie sessions, CSRF/origin checks, password pepper and login throttling. |
+| `GET/POST /vaults` | Implemented: user-scoped list and create. |
+| `GET/POST /vaults/:id/notes`, `GET /notes/:id` | Implemented: basic Markdown note list, create and detail. |
+| Note update/delete, folders, trash/restore, revisions and full pagination | Not implemented. |
+| Public pages, per-item password protection and public visibility policies | Not implemented. |
+| Projects, gallery and public content publishing | Not implemented. |
+| File uploads/downloads, Telegram storage and media delivery | Not implemented. |
+| Worker credentials and `/api/v1/worker/*` runtime | Not implemented; worker tests remain mock-only. |
+| Backup/restore, sync, usage, activity, settings and Ignis integration | Not implemented. |
+
+Implementation markers do not prove production deployment or real-D1 integration. Before
+production, run typecheck and focused tests, apply migrations to a disposable D1 database,
+exercise owner bootstrap/login/vault/note flows, and verify the deployed Worker configuration.
