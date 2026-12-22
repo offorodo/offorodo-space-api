@@ -206,6 +206,7 @@ export default {
         }
       }
     } else {
+      const notesMatch = url.pathname.match(/^\/api\/v1\/vaults\/([^/]+)\/notes$/);
       if (url.pathname === "/api/v1/public/projects" && request.method === "GET") {
         const rows = await env.DB.prepare(`SELECT id,title,description,url,repository_url,preview_url,category,tags_json,sort_order,created_at,updated_at
           FROM projects WHERE visibility='public' AND deleted_at IS NULL ORDER BY sort_order ASC, updated_at DESC LIMIT 100`).all();
@@ -284,8 +285,7 @@ export default {
           response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : error("not_found", "Project not found.", 404);
         }
       } else {
-      const notesMatch = url.pathname.match(/^\/api\/v1\/vaults\/([^/]+)\/notes$/);
-      if (notesMatch && request.method === "GET") {
+            if (notesMatch && request.method === "GET") {
         const session = await currentSession(request, env);
         if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
         else {
