@@ -2,12 +2,12 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed design.** Nothing in this document is verified as implemented. |
+| **Status** | Design reference. Implemented route status is tracked by `x-implemented` in `contract/openapi.json`; this branch implements cookie auth and basic private vault/note operations only. |
 | **Authority** | `contract/openapi.json` (1.0.0) overrides this document for every route it lists. |
 | **Draft version** | `1.0.0-draft.2` |
 | **Date** | 2026-12-21 (draft.2 same day) |
 | **Changes in draft.2** | (1) `POST /auth/bootstrap` removed: owner creation is a local script, not an HTTP route. (2) Storage objects gain `replicas` and `durability`; Telegram is a best-effort provider (`architecture-decisions.md`). (3) Backups now include inline note content and versions (draft.1 omitted them: a defect). (4) Password hashing section reflects the Workers PBKDF2 constraint. |
-| **Reconciliation needed** | The existing `migrations/0001_initial.sql` and `src/index.ts` were not visible when this was written. Table and column names here are logical; map them to the real schema before implementing. |
+| **Reconciliation** | The runtime uses the actual schema in `migrations/0001_initial.sql` through `0003_session_csrf.sql`. Some design routes remain unimplemented; do not infer availability from this document alone. |
 | **Companion docs** | `research-and-platform-limits.md` (limits), `worker-protocol.md` (`/api/v1/worker/*`), `ignis-integration.md` (sync and Ignis sessions) |
 
 Platform limits that shape this contract (details in the research doc): 10 ms CPU per request, 50 subrequests and 50 D1 queries per request, 100 MB request body, 100,000 requests/day, 100,000 D1 rows written/day.

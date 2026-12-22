@@ -1,40 +1,130 @@
 export interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
+  PASSWORD_PEPPER?: string;
 }
 
 const API_VERSION = "v1";
+const SESSION_DAYS = 14;
+const PBKDF2_ITERATIONS = 100_000;
+const COOKIE = "__Host-os_session";
 
 function json(data: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
+      "referrer-policy": "no-referrer",
+      ...headers,
+    },
   });
 }
-
-function corsHeaders(request: Request, env: Env): Headers {
-  const headers = new Headers();
-  const origin = request.headers.get("Origin");
-  const allowed = (env.ALLOWED_ORIGINS ?? "").split(",").map((value) => value.trim()).filter(Boolean);
-  if (origin && allowed.includes(origin)) {
-    headers.set("access-control-allow-origin", origin);
-    headers.set("vary", "Origin");
-    headers.set("access-control-allow-credentials", "true");
-  }
-  headers.set("access-control-allow-methods", "GET, POST, PATCH, DELETE, OPTIONS");
-  headers.set("access-control-allow-headers", "Content-Type, Authorization");
-  headers.set("access-control-max-age", "86400");
-  return headers;
+function error(code: string, message: string, status: number, headers: HeadersInit = {}) {
+  return json({ error: { code, message } }, status, headers);
 }
+function allowedOrigins(env: Env) {
+  return (env.ALLOWED_ORIGINS ?? "").split(",").map((v) => v.trim()).filter((v) => Boolean(v) && v !== "*");
+}
+function randomToken(bytes = 32): string {
+  const data = crypto.getRandomValues(new Uint8Array(bytes));
+  let binary = "";
+  for (const b of data) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+async function sha256(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function fromB64(value: string): Uint8Array {
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+function toB64(value: Uint8Array): string {
+  let raw = "";
+  for (const b of value) raw += String.fromCharCode(b);
+  return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+async function passwordHash(password: string, salt: Uint8Array, pepper: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(`${password}\\0${pepper}`), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+  return toB64(new Uint8Array(bits));
+}
+async function verifyPassword(password: string, encoded: string | null, pepper: string): Promise<boolean> {
+  const parts = encoded?.split("$") ?? [];
+  const validFormat = parts.length === 4 && parts[0] === "pbkdf2_sha256" && Number(parts[1]) === PBKDF2_ITERATIONS;
+  const salt = validFormat ? fromB64(parts[2]) : new Uint8Array(16);
+  const expected = validFormat ? fromB64(parts[3]) : new Uint8Array(32);
+  const actual = fromB64(await passwordHash(password, salt, pepper));
+  let diff = expected.length ^ actual.length;
+  for (let i = 0; i < Math.max(expected.length, actual.length); i++) diff |= (expected[i] ?? 0) ^ (actual[i] ?? 0);
+  return validFormat && diff === 0;
+}
+function cookie(token: string, maxAge: number) {
+  return `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+}
+function getCookie(request: Request, name: string): string | null {
+  const value = request.headers.get("Cookie") ?? "";
+  for (const part of value.split(";")) {
+    const [key, ...rest] = part.trim().split("=");
+    if (key === name) return rest.join("=") || null;
+  }
+  return null;
+}
+async function bodyJson(request: Request): Promise<Record<string, unknown> | null> {
+  const length = Number(request.headers.get("Content-Length") ?? 0);
+  if (length > 1_048_576) return null;
+  try {
+    const value = await request.json();
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch { return null; }
+}
+async function currentSession(request: Request, env: Env) {
+  const token = getCookie(request, COOKIE);
+  if (!token) return null;
+  const row = await env.DB.prepare(`
+    SELECT s.id, s.user_id, s.expires_at, s.created_at, s.csrf_hash, s.csrf_token, u.username, u.role
+    FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ?
+      AND u.status = 'active'
+  `).bind(await sha256(token), new Date().toISOString()).first<{
+    id: string; user_id: string; expires_at: string; created_at: string; csrf_hash: string | null; csrf_token: string | null; username: string; role: string;
+  }>();
+  return row ? { ...row, token } : null;
+}
+async function requireMutation(request: Request, env: Env) {
+  const session = await currentSession(request, env);
+  if (!session) return { response: error("unauthenticated", "Sign in to continue.", 401) } as const;
+  const origin = request.headers.get("Origin");
+  if (!origin || !allowedOrigins(env).includes(origin)) {
+    return { response: error("origin_not_allowed", "This request origin is not allowed.", 403) } as const;
+  }
+  const csrf = request.headers.get("X-CSRF-Token") ?? "";
+  if (!csrf || !session.csrf_hash || await sha256(csrf) !== session.csrf_hash) {
+    return { response: error("csrf_failed", "The security token is missing or invalid.", 403) } as const;
+  }
+  return { session } as const;
+}
+function id(prefix: string) { return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`; }
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
-    const cors = corsHeaders(request, env);
-
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
+    const origin = request.headers.get("Origin");
+    const allowed = allowedOrigins(env);
+    const cors = new Headers();
+    if (origin && allowed.includes(origin)) {
+      cors.set("access-control-allow-origin", origin);
+      cors.set("access-control-allow-credentials", "true");
+      cors.set("vary", "Origin");
     }
+    cors.set("access-control-allow-methods", "GET, POST, PATCH, DELETE, OPTIONS");
+    cors.set("access-control-allow-headers", "Content-Type, X-CSRF-Token");
+    cors.set("access-control-max-age", "86400");
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
     let response: Response;
     if (url.pathname === "/health" && request.method === "GET") {
@@ -43,17 +133,133 @@ export default {
       try {
         await env.DB.prepare("SELECT 1 AS ok").first();
         response = json({ ok: true, api: API_VERSION, database: "connected" });
-      } catch {
-        response = json({ ok: false, api: API_VERSION, database: "unavailable" }, 503);
+      } catch { response = json({ ok: false, api: API_VERSION, database: "unavailable" }, 503); }
+    } else if (url.pathname === "/api/v1/auth/login" && request.method === "POST") {
+      const body = await bodyJson(request);
+      const username = typeof body?.username === "string" ? body.username.trim() : "";
+      const password = typeof body?.password === "string" ? body.password : "";
+      if (!username || !password || username.length > 64 || password.length > 1024) {
+        response = error("validation_failed", "Enter a valid username and password.", 422);
+      } else if (!env.PASSWORD_PEPPER || env.PASSWORD_PEPPER.length < 32) {
+        response = error("server_not_configured", "Authentication is not configured.", 503);
+      } else if (!origin || !allowed.includes(origin)) {
+        response = error("origin_not_allowed", "This request origin is not allowed.", 403);
+      } else {
+        const user = await env.DB.prepare("SELECT id, username, role, password_hash FROM users WHERE username = ? COLLATE NOCASE AND status = 'active'").bind(username).first<{id:string;username:string;role:string;password_hash:string|null}>();
+        const key = await sha256(`${env.PASSWORD_PEPPER}:${username.toLowerCase()}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`);
+        const attempt = await env.DB.prepare("SELECT failures, locked_until FROM login_attempts WHERE key = ?").bind(key).first<{failures:number;locked_until:string|null}>();
+        const locked = !!attempt?.locked_until && attempt.locked_until > new Date().toISOString();
+        const valid = locked ? false : await verifyPassword(password, user?.password_hash ?? null, env.PASSWORD_PEPPER);
+        if (locked || !user || !valid) {
+          if (!locked) {
+            const failures = (attempt?.failures ?? 0) + 1;
+            const lockMs = failures >= 5 ? Math.min(60 * 60_000, 60_000 * 2 ** Math.min(failures - 5, 5)) : 0;
+            await env.DB.prepare(`INSERT INTO login_attempts (key, failures, window_started_at, locked_until)
+              VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET failures = excluded.failures,
+              locked_until = excluded.locked_until`).bind(key, failures, new Date().toISOString(), lockMs ? new Date(Date.now() + lockMs).toISOString() : null).run();
+          }
+          await env.DB.prepare("INSERT INTO audit_events (id,user_id,action,metadata_json) VALUES (?,NULL,?,?)").bind(id("evt"), "auth.login_failed", JSON.stringify({ username_hash: await sha256(username.toLowerCase()), ip_hash: await sha256(`${env.PASSWORD_PEPPER}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`), reason: locked ? "rate_limited" : "invalid_credentials" })).run();
+          response = error(locked ? "rate_limited" : "invalid_credentials", locked ? "Too many attempts. Try again later." : "Invalid username or password.", locked ? 429 : 401, locked ? { "retry-after": "60" } : {});
+        } else {
+          await env.DB.prepare("DELETE FROM login_attempts WHERE key = ?").bind(key).run();
+          const token = randomToken();
+          const csrf = randomToken();
+          const sessionId = id("ses");
+          const expires = new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString();
+          await env.DB.prepare("INSERT INTO sessions (id,user_id,token_hash,csrf_hash,csrf_token,expires_at) VALUES (?,?,?,?,?,?)")
+            .bind(sessionId, user.id, await sha256(token), await sha256(csrf), csrf, expires).run();
+          response = json({ data: { session: { id: sessionId, expires_at: expires, created_at: new Date().toISOString() }, user: { id: user.id, username: user.username, role: user.role }, csrf_token: csrf } }, 200, { "set-cookie": cookie(token, SESSION_DAYS * 86400) });
+        }
       }
-    } else if (url.pathname.startsWith("/api/")) {
-      response = json({ error: { code: "not_implemented", message: "This API route is not available yet." } }, 501);
+    } else if (url.pathname === "/api/v1/auth/session" && request.method === "GET") {
+      const session = await currentSession(request, env);
+      response = session ? json({ data: { session: { id: session.id, expires_at: session.expires_at, created_at: session.created_at }, user: { id: session.user_id, username: session.username, role: session.role }, csrf_token: session.csrf_token } }) : error("unauthenticated", "Sign in to continue.", 401);
+    } else if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
+      const checked = await requireMutation(request, env);
+      if (checked.response) response = checked.response;
+      else {
+        await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").bind(new Date().toISOString(), checked.session.id).run();
+        response = new Response(null, { status: 204, headers: { "cache-control": "no-store", "set-cookie": cookie("", 0) } });
+      }
+    } else if (url.pathname === "/api/v1/vaults" && request.method === "GET") {
+      const session = await currentSession(request, env);
+      if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+      else {
+        const result = await env.DB.prepare("SELECT id,name,description,created_at,updated_at FROM vaults WHERE user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC").bind(session.user_id).all();
+        response = json({ data: result.results, page: { limit: 50, next_cursor: null, has_more: false } });
+      }
+    } else if (url.pathname === "/api/v1/vaults" && request.method === "POST") {
+      const checked = await requireMutation(request, env);
+      if (checked.response) response = checked.response;
+      else {
+        const body = await bodyJson(request);
+        const name = typeof body?.name === "string" ? body.name.trim() : "";
+        if (!name || name.length > 200) response = error("validation_failed", "Vault name is required (200 characters maximum).", 422);
+        else {
+          const vaultId = id("vlt");
+          const now = new Date().toISOString();
+          try {
+            await env.DB.prepare("INSERT INTO vaults (id,user_id,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)")
+              .bind(vaultId, checked.session.user_id, name, typeof body?.description === "string" ? body.description.slice(0, 500) : null, now, now).run();
+            response = json({ data: { id: vaultId, name, description: typeof body?.description === "string" ? body.description.slice(0, 500) : null, created_at: now, updated_at: now } }, 201);
+          } catch { response = error("conflict", "A vault with that name already exists.", 409); }
+        }
+      }
     } else {
-      response = json({ error: { code: "not_found", message: "Route not found." } }, 404);
+      const notesMatch = url.pathname.match(/^\/api\/v1\/vaults\/([^/]+)\/notes$/);
+      if (notesMatch && request.method === "GET") {
+        const session = await currentSession(request, env);
+        if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+        else {
+          const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(notesMatch[1], session.user_id).first();
+          if (!vault) response = error("not_found", "Vault not found.", 404);
+          else {
+            const rows = await env.DB.prepare("SELECT id,vault_id,path,current_version AS revision,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50")
+              .bind(notesMatch[1], session.user_id).all();
+            response = json({ data: rows.results, page: { limit: 50, next_cursor: null, has_more: false } });
+          }
+        }
+      } else if (url.pathname.startsWith("/api/v1/notes/") && request.method === "GET") {
+        const session = await currentSession(request, env);
+        if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+        else {
+          const noteId = url.pathname.slice("/api/v1/notes/".length);
+          const note = await env.DB.prepare(`SELECT f.id,f.vault_id,f.path,f.content,f.sha256 AS content_sha256,
+            f.current_version AS revision,f.created_at,f.updated_at
+            FROM files f JOIN vaults v ON v.id=f.vault_id
+            WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.kind='file'
+              AND f.deleted_at IS NULL AND lower(f.name) LIKE '%.md'`).bind(noteId, session.user_id).first();
+          response = note ? json({ data: note }) : error("not_found", "Note not found.", 404);
+        }
+      } else if (notesMatch && request.method === "POST") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(notesMatch[1], checked.session.user_id).first();
+          const body = await bodyJson(request);
+          const path = typeof body?.path === "string" ? body.path : "";
+          const content = typeof body?.content === "string" ? body.content : "";
+          const name = path.split("/").filter(Boolean).at(-1) ?? "";
+          if (!vault) response = error("not_found", "Vault not found.", 404);
+          else if (path !== `/${name}` || path.length > 1024 || path.split("/").some((part) => part === "." || part === "..") || path.split("/").filter(Boolean).length !== 1 || !name.toLowerCase().endsWith(".md") || new TextEncoder().encode(content).length > 524288) response = error("validation_failed", "Use a root-level .md path and note content up to 512 KiB.", 422);
+          else {
+            const fileId = id("fil");
+            const now = new Date().toISOString();
+            const digest = await sha256(content);
+            try {
+              await env.DB.prepare("INSERT INTO files (id,vault_id,path,name,kind,mime_type,size_bytes,sha256,content,created_at,updated_at) VALUES (?,?,?,?,'file','text/markdown',?,?,?,?,?)")
+                .bind(fileId, notesMatch[1], path, name, new TextEncoder().encode(content).length, digest, content, now, now).run();
+              response = json({ data: { id: fileId, vault_id: notesMatch[1], path, content, content_sha256: digest, revision: 1, created_at: now, updated_at: now } }, 201);
+            } catch { response = error("conflict", "A note with that title already exists in this vault.", 409); }
+          }
+        }
+      } else if (url.pathname.startsWith("/api/")) {
+        response = error("not_implemented", "This API route is not available yet.", 501);
+      } else response = error("not_found", "Route not found.", 404);
     }
-
     const headers = new Headers(response.headers);
     cors.forEach((value, key) => headers.set(key, value));
+    headers.set("x-api-version", "1");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   },
 };

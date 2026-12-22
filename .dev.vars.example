@@ -1,2 +1,3 @@
 # Local-only development values. Never commit real credentials.
-# AUTH_SECRET=replace-with-a-long-random-local-secret
+PASSWORD_PEPPER=replace-with-a-random-secret-at-least-32-characters
+ALLOWED_ORIGINS=http://localhost:3000
