@@ -1,0 +1,10 @@
+{
+  // SPIKE KIT. Not for production. d1 database_id is a placeholder: local runs use `--local`.
+  // Remote runs (needed for real CPU-limit results) create a temporary worker/database in YOUR Cloudflare account and require your approval.
+  "name": "offorodo-spikes",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [{ "binding": "DB", "database_name": "offorodo-spikes", "database_id": "REPLACE_ME_ONLY_IF_YOU_APPROVE_REMOTE_RUN", "migrations_dir": "migrations" }],
+  "vars": { "TG_API_BASE": "https://api.telegram.org" }
+  // secrets (never commit): wrangler secret put BOT_TOKEN ; wrangler secret put CHAT_ID   (local: .dev.vars)
+}
