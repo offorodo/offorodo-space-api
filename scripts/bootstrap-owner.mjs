@@ -29,6 +29,7 @@ function secret(prompt) {
 const quote = (s) => "'" + String(s).replaceAll("'", "''") + "'";
 try {
   const username = (await ask("Owner username: ")).trim();
+  rl.close();
   const password = await secret("Owner password (minimum 14 characters): ");
   if (!/^[a-zA-Z0-9._-]{3,64}$/.test(username)) throw new Error("Username must be 3-64 characters: letters, numbers, dot, underscore or dash.");
   if (password.length < 14) throw new Error("Password must be at least 14 characters.");
