@@ -542,6 +542,30 @@ export default {
             } catch { response = error("conflict", "A note with that title already exists in this vault.", 409); }
           }
         }
+      } else if (url.pathname.startsWith("/api/v1/notes/") && (request.method === "PATCH" || request.method === "DELETE")) {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const noteId = url.pathname.slice("/api/v1/notes/".length);
+          const now = new Date().toISOString();
+          const owned = "id=? AND kind='file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL AND vault_id IN (SELECT id FROM vaults WHERE user_id=? AND deleted_at IS NULL)";
+          if (request.method === "DELETE") {
+            // Soft delete; move the path aside so the title can be reused.
+            const result = await env.DB.prepare(`UPDATE files SET trashed_path=path, path='/.trash/'||id, deleted_at=?, updated_at=? WHERE ${owned}`)
+              .bind(now, now, noteId, checked.session.user_id).run();
+            response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : error("not_found", "Note not found.", 404);
+          } else {
+            const body = await bodyJson(request);
+            const content = typeof body?.content === "string" ? body.content : null;
+            const size = content === null ? 0 : new TextEncoder().encode(content).length;
+            if (content === null || size > 524288) response = error("invalid_request", "Note content is missing or larger than 512 KiB.", 400);
+            else {
+              const result = await env.DB.prepare(`UPDATE files SET content=?, size_bytes=?, sha256=?, current_version=current_version+1, updated_at=? WHERE ${owned}`)
+                .bind(content, size, await sha256(content), now, noteId, checked.session.user_id).run();
+              response = result.meta.changes ? json({ data: { id: noteId, content, updated_at: now } }) : error("not_found", "Note not found.", 404);
+            }
+          }
+        }
       } else if (url.pathname.startsWith("/api/")) {
         response = error("not_implemented", "This API route is not available yet.", 501);
       } else response = error("not_found", "Route not found.", 404);
