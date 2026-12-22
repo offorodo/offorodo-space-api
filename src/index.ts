@@ -206,6 +206,84 @@ export default {
         }
       }
     } else {
+      if (url.pathname === "/api/v1/public/projects" && request.method === "GET") {
+        const rows = await env.DB.prepare(`SELECT id,title,description,url,repository_url,preview_url,category,tags_json,sort_order,created_at,updated_at
+          FROM projects WHERE visibility='public' AND deleted_at IS NULL ORDER BY sort_order ASC, updated_at DESC LIMIT 100`).all();
+        response = json({ data: rows.results });
+      } else if (url.pathname === "/api/v1/projects" && request.method === "GET") {
+        const session = await currentSession(request, env);
+        if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+        else {
+          const rows = await env.DB.prepare(`SELECT id,title,description,url,repository_url,preview_url,category,tags_json,visibility,sort_order,created_at,updated_at
+            FROM projects WHERE user_id=? AND deleted_at IS NULL ORDER BY sort_order ASC, updated_at DESC LIMIT 200`).bind(session.user_id).all();
+          response = json({ data: rows.results });
+        }
+      } else if (url.pathname === "/api/v1/projects" && request.method === "POST") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const body = await bodyJson(request);
+          const title = typeof body?.title === "string" ? body.title.trim() : "";
+          const urlValue = typeof body?.url === "string" ? body.url.trim() : "";
+          const validUrl = (value: string) => { try { const parsed = new URL(value); return parsed.protocol === "https:" || parsed.protocol === "http:"; } catch { return false; } };
+          const repositoryUrl = typeof body?.repository_url === "string" && body.repository_url.trim() ? body.repository_url.trim() : null;
+          const previewUrl = typeof body?.preview_url === "string" && body.preview_url.trim() ? body.preview_url.trim() : null;
+          const visibility = body?.visibility === "public" || body?.visibility === "unlisted" ? body.visibility : "private";
+          const tags = Array.isArray(body?.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 20) : [];
+          if (!title || title.length > 160 || !validUrl(urlValue) || (repositoryUrl && !validUrl(repositoryUrl)) || (previewUrl && !validUrl(previewUrl))) {
+            response = error("validation_failed", "Enter a title and valid HTTP(S) project URLs.", 422);
+          } else {
+            const projectId = id("prj");
+            const now = new Date().toISOString();
+            await env.DB.prepare(`INSERT INTO projects (id,user_id,title,description,url,repository_url,preview_url,category,tags_json,visibility,created_at,updated_at)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).bind(projectId, checked.session.user_id, title,
+              typeof body?.description === "string" ? body.description.slice(0, 2000) : "",
+              urlValue, repositoryUrl, previewUrl,
+              typeof body?.category === "string" && body.category.trim() ? body.category.trim().slice(0, 60) : "Other",
+              JSON.stringify(tags), visibility, now, now).run();
+            response = json({ data: { id: projectId, title, description: typeof body?.description === "string" ? body.description.slice(0, 2000) : "", url: urlValue, repository_url: repositoryUrl, preview_url: previewUrl, category: typeof body?.category === "string" && body.category.trim() ? body.category.trim().slice(0, 60) : "Other", tags_json: JSON.stringify(tags), visibility, sort_order: 0, created_at: now, updated_at: now } }, 201);
+          }
+        }
+      } else if (url.pathname.startsWith("/api/v1/projects/") && request.method === "PATCH") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const projectId = url.pathname.slice("/api/v1/projects/".length);
+          const existing = await env.DB.prepare("SELECT * FROM projects WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(projectId, checked.session.user_id).first<Record<string, unknown>>();
+          const body = await bodyJson(request);
+          if (!existing) response = error("not_found", "Project not found.", 404);
+          else if (!body) response = error("validation_failed", "A JSON object is required.", 422);
+          else {
+            const title = typeof body.title === "string" ? body.title.trim() : String(existing.title);
+            const urlValue = typeof body.url === "string" ? body.url.trim() : String(existing.url);
+            const validUrl = (value: string) => { try { const parsed = new URL(value); return parsed.protocol === "https:" || parsed.protocol === "http:"; } catch { return false; } };
+            const repositoryUrl = body.repository_url === null ? null : typeof body.repository_url === "string" ? body.repository_url.trim() || null : existing.repository_url as string | null;
+            const previewUrl = body.preview_url === null ? null : typeof body.preview_url === "string" ? body.preview_url.trim() || null : existing.preview_url as string | null;
+            const visibility = body.visibility === "public" || body.visibility === "unlisted" || body.visibility === "private" ? body.visibility : String(existing.visibility);
+            const tags = Array.isArray(body.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 20) : JSON.parse(String(existing.tags_json)) as string[];
+            if (!title || title.length > 160 || !validUrl(urlValue) || (repositoryUrl && !validUrl(repositoryUrl)) || (previewUrl && !validUrl(previewUrl))) {
+              response = error("validation_failed", "Enter a title and valid HTTP(S) project URLs.", 422);
+            } else {
+              const now = new Date().toISOString();
+              const description = typeof body.description === "string" ? body.description.slice(0, 2000) : String(existing.description ?? "");
+              const category = typeof body.category === "string" ? body.category.trim().slice(0, 60) || "Other" : String(existing.category);
+              const sortOrder = Number.isInteger(body.sort_order) ? Number(body.sort_order) : Number(existing.sort_order);
+              await env.DB.prepare(`UPDATE projects SET title=?,description=?,url=?,repository_url=?,preview_url=?,category=?,tags_json=?,visibility=?,sort_order=?,updated_at=?
+                WHERE id=? AND user_id=? AND deleted_at IS NULL`).bind(title, description, urlValue, repositoryUrl, previewUrl, category, JSON.stringify(tags), visibility, sortOrder, now, projectId, checked.session.user_id).run();
+              response = json({ data: { id: projectId, title, description, url: urlValue, repository_url: repositoryUrl, preview_url: previewUrl, category, tags_json: JSON.stringify(tags), visibility, sort_order: sortOrder, created_at: existing.created_at, updated_at: now } });
+            }
+          }
+        }
+      } else if (url.pathname.startsWith("/api/v1/projects/") && request.method === "DELETE") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const projectId = url.pathname.slice("/api/v1/projects/".length);
+          const now = new Date().toISOString();
+          const result = await env.DB.prepare("UPDATE projects SET deleted_at=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(now, now, projectId, checked.session.user_id).run();
+          response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : error("not_found", "Project not found.", 404);
+        }
+      } else {
       const notesMatch = url.pathname.match(/^\/api\/v1\/vaults\/([^/]+)\/notes$/);
       if (notesMatch && request.method === "GET") {
         const session = await currentSession(request, env);
