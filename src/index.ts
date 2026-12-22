@@ -1,3 +1,5 @@
+import { ownerRoutes, recordActivity } from "./owner";
+
 export interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
@@ -9,7 +11,7 @@ const SESSION_DAYS = 14;
 const PBKDF2_ITERATIONS = 100_000;
 const COOKIE = "__Host-os_session";
 
-function json(data: unknown, status = 200, headers: HeadersInit = {}): Response {
+export function json(data: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
@@ -22,7 +24,7 @@ function json(data: unknown, status = 200, headers: HeadersInit = {}): Response 
     },
   });
 }
-function error(code: string, message: string, status: number, headers: HeadersInit = {}) {
+export function error(code: string, message: string, status: number, headers: HeadersInit = {}) {
   return json({ error: { code, message } }, status, headers);
 }
 function allowedOrigins(env: Env) {
@@ -34,7 +36,7 @@ function randomToken(bytes = 32): string {
   for (const b of data) binary += String.fromCharCode(b);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
-async function sha256(value: string): Promise<string> {
+export async function sha256(value: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -43,17 +45,17 @@ function fromB64(value: string): Uint8Array {
   const raw = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="));
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
-function toB64(value: Uint8Array): string {
+export function toB64(value: Uint8Array): string {
   let raw = "";
   for (const b of value) raw += String.fromCharCode(b);
   return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
-async function passwordHash(password: string, salt: Uint8Array, pepper: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
+export async function passwordHash(password: string, salt: Uint8Array, pepper: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(`${password}\\0${pepper}`), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
   return toB64(new Uint8Array(bits));
 }
-async function verifyPassword(password: string, encoded: string | null, pepper: string): Promise<boolean> {
+export async function verifyPassword(password: string, encoded: string | null, pepper: string): Promise<boolean> {
   const parts = encoded?.split("$") ?? [];
   const validFormat = parts.length === 4 && parts[0] === "pbkdf2_sha256" && Number(parts[1]) === PBKDF2_ITERATIONS;
   const salt = validFormat ? fromB64(parts[2]) : new Uint8Array(16);
@@ -74,7 +76,7 @@ function getCookie(request: Request, name: string): string | null {
   }
   return null;
 }
-async function bodyJson(request: Request): Promise<Record<string, unknown> | null> {
+export async function bodyJson(request: Request): Promise<Record<string, unknown> | null> {
   const length = Number(request.headers.get("Content-Length") ?? 0);
   if (length > 1_048_576) return null;
   try {
@@ -82,7 +84,7 @@ async function bodyJson(request: Request): Promise<Record<string, unknown> | nul
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch { return null; }
 }
-async function currentSession(request: Request, env: Env) {
+export async function currentSession(request: Request, env: Env) {
   const token = getCookie(request, COOKIE);
   if (!token) return null;
   const row = await env.DB.prepare(`
@@ -95,7 +97,7 @@ async function currentSession(request: Request, env: Env) {
   }>();
   return row ? { ...row, token } : null;
 }
-async function requireMutation(request: Request, env: Env) {
+export async function requireMutation(request: Request, env: Env) {
   const session = await currentSession(request, env);
   if (!session) return { response: error("unauthenticated", "Sign in to continue.", 401) } as const;
   const origin = request.headers.get("Origin");
@@ -108,7 +110,21 @@ async function requireMutation(request: Request, env: Env) {
   }
   return { session } as const;
 }
-function id(prefix: string) { return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`; }
+export function id(prefix: string) { return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`; }
+
+/** Drops selected ids that are private, unlisted or deleted before they leave the server. */
+async function publicConfig(env: Env, config: Record<string, unknown>) {
+  const result = { ...config };
+  delete result.draft;
+  if (Array.isArray(result.sections)) result.sections = (result.sections as { hidden?: boolean }[]).filter((section) => !section.hidden);
+  for (const [key, table] of [["selected_project_ids", "projects"], ["selected_bookmark_ids", "bookmarks"], ["selected_collection_ids", "collections"]]) {
+    if (!Array.isArray(result[key])) continue;
+    const rows = await env.DB.prepare(`SELECT id FROM ${table} WHERE visibility='public' AND deleted_at IS NULL`).all<{ id: string }>();
+    const visible = new Set(rows.results.map((row) => row.id));
+    result[key] = (result[key] as string[]).filter((item) => visible.has(item));
+  }
+  return result;
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -127,7 +143,10 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
     let response: Response;
-    if (url.pathname === "/health" && request.method === "GET") {
+    const owned = await ownerRoutes(request, env, url);
+    if (owned) {
+      response = owned;
+    } else if (url.pathname === "/health" && request.method === "GET") {
       response = json({ ok: true, service: "offorodo-space-api", version: API_VERSION });
     } else if (url.pathname === "/api/v1/status" && request.method === "GET") {
       try {
@@ -168,6 +187,7 @@ export default {
           const expires = new Date(Date.now() + SESSION_DAYS * 86400_000).toISOString();
           await env.DB.prepare("INSERT INTO sessions (id,user_id,token_hash,csrf_hash,csrf_token,expires_at) VALUES (?,?,?,?,?,?)")
             .bind(sessionId, user.id, await sha256(token), await sha256(csrf), csrf, expires).run();
+          await recordActivity(env, user.id, "auth.login");
           response = json({ data: { session: { id: sessionId, expires_at: expires, created_at: new Date().toISOString() }, user: { id: user.id, username: user.username, role: user.role }, csrf_token: csrf } }, 200, { "set-cookie": cookie(token, SESSION_DAYS * 86400) });
         }
       }
@@ -324,8 +344,15 @@ export default {
           if (!title || !description) response = error("validation_failed","Homepage title and description are required.",422);
           else {
             const selectedIds = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 128))].slice(0,100) : [];
+            const stored = await env.DB.prepare("SELECT config_json FROM homepage_config WHERE user_id=?").bind(checked.session.user_id).first<{config_json:string}>();
+            const { draft: oldDraft, ...live } = (stored ? JSON.parse(stored.config_json) : {}) as Record<string, unknown>;
+            const sections = Array.isArray(body?.sections) ? body.sections.slice(0,20).flatMap((value) => {
+              const s = (value ?? {}) as Record<string, unknown>;
+              const heading = typeof s.heading === "string" ? s.heading.trim().slice(0,120) : "";
+              return heading ? [{ id: typeof s.id === "string" && s.id ? s.id.slice(0,64) : id("sec"), heading, body: typeof s.body === "string" ? s.body.slice(0,2000) : "", hidden: s.hidden === true }] : [];
+            }) : (body?.draft === true ? (oldDraft as Record<string, unknown> | undefined)?.sections ?? live.sections : live.sections);
             const config = {
-              title, description,
+              title, description, sections,
               show_projects:body?.show_projects===true,
               show_bookmarks:body?.show_bookmarks===true,
               show_collections:body?.show_collections===true,
@@ -333,7 +360,9 @@ export default {
               selected_bookmark_ids:selectedIds(body?.selected_bookmark_ids),
               selected_collection_ids:selectedIds(body?.selected_collection_ids)
             };
-            await env.DB.prepare("INSERT INTO homepage_config (user_id,config_json,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at").bind(checked.session.user_id,JSON.stringify(config),new Date().toISOString()).run();
+            await env.DB.prepare("INSERT INTO homepage_config (user_id,config_json,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at").bind(checked.session.user_id,JSON.stringify(
+              body?.draft === true ? { ...(stored ? live : {title:"A place for things worth keeping",description:"Projects, notes, photographs and ideas, gathered with care.",show_projects:true,show_bookmarks:false,show_collections:false}), draft: config }
+              : body?.publish === true || !oldDraft ? config : { ...config, draft: oldDraft }),new Date().toISOString()).run();
             response = json({data:config});
           }
         }
@@ -342,7 +371,7 @@ export default {
         if (!owner) response = json({data:null});
         else {
           const row = await env.DB.prepare("SELECT config_json FROM homepage_config WHERE user_id=?").bind(owner.id).first<{config_json:string}>();
-          response = json({data:row ? JSON.parse(row.config_json) : {title:"A place for things worth keeping",description:"Projects, notes, photographs and ideas, gathered with care.",show_projects:true,show_bookmarks:false,show_collections:false}});
+          response = json({data:row ? await publicConfig(env, JSON.parse(row.config_json)) : {title:"A place for things worth keeping",description:"Projects, notes, photographs and ideas, gathered with care.",show_projects:true,show_bookmarks:false,show_collections:false}});
         }
       } else if (url.pathname === "/api/v1/bookmarks" && request.method === "GET") {
         const session = await currentSession(request, env);
@@ -570,6 +599,12 @@ export default {
         response = error("not_implemented", "This API route is not available yet.", 501);
       } else response = error("not_found", "Route not found.", 404);
       }
+    }
+    const changed = url.pathname.match(/^\/api\/v1\/(vaults|notes|projects|bookmarks|collections|homepage)(?:\/([^/]+))?/);
+    if (changed && response.ok && ["POST", "PATCH", "DELETE"].includes(request.method)) {
+      const session = await currentSession(request, env);
+      const verb = request.method === "POST" ? "created" : request.method === "PATCH" ? "updated" : "deleted";
+      if (session) await recordActivity(env, session.user_id, `${changed[1]}.${verb}`, changed[1], changed[2] ?? null);
     }
     const headers = new Headers(response.headers);
     cors.forEach((value, key) => headers.set(key, value));

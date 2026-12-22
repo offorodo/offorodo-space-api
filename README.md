@@ -55,3 +55,12 @@ The bootstrap script requires a 14-character minimum password. Never commit the 
 - Never commit secrets, session tokens, Telegram credentials, or database credentials.
 
 See [contract/README.md](contract/README.md) and [contract/openapi.json](contract/openapi.json) for the authoritative API contract.
+
+## Owner tools
+
+Signed-in only: `GET /api/v1/overview`, `GET /api/v1/search?q=`, `GET /api/v1/activity`, `GET /api/v1/trash`,
+`POST /api/v1/trash/{type}/{id}/restore`, `GET /api/v1/auth/sessions`, `DELETE /api/v1/auth/sessions/{id}`,
+`POST /api/v1/auth/password`. State-changing calls need the usual Origin and CSRF headers.
+
+Migration `0008_private_projects.sql` keeps Papyra and TeleFLAC private. Apply it after creating the owner;
+on a database with no owner yet it inserts nothing.
