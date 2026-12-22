@@ -176,7 +176,7 @@ export default {
       response = session ? json({ data: { session: { id: session.id, expires_at: session.expires_at, created_at: session.created_at }, user: { id: session.user_id, username: session.username, role: session.role }, csrf_token: session.csrf_token } }) : error("unauthenticated", "Sign in to continue.", 401);
     } else if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
       const checked = await requireMutation(request, env);
-      if ("response" in checked) response = checked.response;
+      if (checked.response) response = checked.response;
       else {
         await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").bind(new Date().toISOString(), checked.session.id).run();
         response = new Response(null, { status: 204, headers: { "cache-control": "no-store", "set-cookie": cookie("", 0) } });
@@ -190,7 +190,7 @@ export default {
       }
     } else if (url.pathname === "/api/v1/vaults" && request.method === "POST") {
       const checked = await requireMutation(request, env);
-      if ("response" in checked) response = checked.response;
+      if (checked.response) response = checked.response;
       else {
         const body = await bodyJson(request);
         const name = typeof body?.name === "string" ? body.name.trim() : "";
@@ -233,7 +233,7 @@ export default {
         }
       } else if (notesMatch && request.method === "POST") {
         const checked = await requireMutation(request, env);
-        if ("response" in checked) response = checked.response;
+        if (checked.response) response = checked.response;
         else {
           const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(notesMatch[1], checked.session.user_id).first();
           const body = await bodyJson(request);
