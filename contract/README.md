@@ -27,4 +27,31 @@ Design routes in `docs/api-contract.md` that are not in the spec are not agreed 
   and the protocol header.
 - `fixtures/` are validated by `test/contract.test.ts`. The worker repo keeps a copy of this folder
   in `tests/contract/`.
-- The frontend's `Session` type still differs from `SessionResponse`. It changes with authentication.
+- The frontend's `Session` type is `SessionResponse.data`.
+
+## Authentication and authorization
+- Browser: `__Host-os_session` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`) through the
+  frontend's same-origin proxy. State-changing requests need `X-CSRF-Token` and an allowed `Origin`.
+- Worker: `Authorization: Bearer <worker credential>`, valid only on `/api/v1/worker/*`.
+- The user id comes from the credential, never from the request. A resource owned by someone else
+  returns `404`. A worker credential reaches only its owner's jobs, and job routes also need the
+  current lease.
+
+## Status codes
+`200`, `201` created, `202` cancel accepted, `204` empty body (never parse it). `400` malformed,
+`401` not authenticated, `403` CSRF, origin or scope, `404` missing or not yours, `409` `lease_lost`,
+`job_cancelled`, `job_state_conflict`, `already_exists`, `idempotency_conflict`, `412`
+`revision_conflict`, `413` too large, `422` rejected, `428` `If-Match` missing, `429` with
+`Retry-After`, `501` not implemented, `5xx` retryable except `501`.
+
+## Pagination
+Lists take `limit` (1 to 200, default 50) and `cursor`, and return
+`{ data: [...], page: { limit, next_cursor, has_more } }`. Cursors are opaque.
+
+## Upload and download (provisional)
+Binary bodies are `application/octet-stream` with `X-Content-SHA256` on uploads. The receiver checks
+the hash. Writing the same path and hash twice is safe. Downloads send `Content-Length`.
+
+## Progress and checkpoints
+`Progress` and `Checkpoint` are defined in the spec. Every progress field is optional. A checkpoint
+`seq` only increases, and `data` is limited to 64 KiB.
