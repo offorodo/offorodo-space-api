@@ -15,6 +15,7 @@ function json(data: unknown, status = 200, headers: HeadersInit = {}): Response 
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
       "referrer-policy": "no-referrer",
       ...headers,
     },
@@ -37,7 +38,8 @@ async function sha256(value: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 function fromB64(value: string): Uint8Array {
-  const raw = atob(value.replace(/-/g, "+").replace(/_/g, "/"));
+  const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "="));
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 function toB64(value: Uint8Array): string {
