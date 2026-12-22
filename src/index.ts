@@ -400,6 +400,11 @@ export default {
           const result = await env.DB.prepare("UPDATE bookmarks SET deleted_at=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(now,now,bookmarkId,checked.session.user_id).run();
           response = result.meta.changes ? new Response(null,{status:204,headers:{"cache-control":"no-store"}}) : error("not_found","Bookmark not found.",404);
         }
+      } else if (url.pathname === "/api/v1/public/collections" && request.method === "GET") {
+        const rows = await env.DB.prepare(`SELECT id,title,description,sort_order,created_at,updated_at
+          FROM collections WHERE visibility='public' AND deleted_at IS NULL
+          ORDER BY sort_order ASC,updated_at DESC LIMIT 100`).all();
+        response = json({ data: rows.results });
       } else if (url.pathname === "/api/v1/public/bookmarks" && request.method === "GET") {
         const rows = await env.DB.prepare(`SELECT id,title,url,description,tags_json,category,sort_order,created_at,updated_at
           FROM bookmarks WHERE visibility='public' AND deleted_at IS NULL ORDER BY sort_order ASC,updated_at DESC LIMIT 100`).all();
