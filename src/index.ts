@@ -177,28 +177,6 @@ export default {
         await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").bind(new Date().toISOString(), checked.session.id).run();
         response = json({ data: { ok: true } }, 200, { "set-cookie": cookie("", 0) });
       }
-    } else if (url.pathname === "/api/v1/dashboard" && request.method === "GET") {
-      const session = await currentSession(request, env);
-      if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
-      else {
-        const [notes, files, bookmarks, jobs] = await Promise.all([
-          env.DB.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN updated_at >= datetime('now','-7 days') THEN 1 ELSE 0 END) AS week FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND f.kind='file' AND f.name LIKE '%.md' AND f.deleted_at IS NULL AND v.deleted_at IS NULL").bind(session.user_id).first<{total:number;week:number}>(),
-          env.DB.prepare("SELECT f.id,f.name,f.size_bytes AS sizeBytes,f.updated_at AS updatedAt FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND f.kind='file' AND f.deleted_at IS NULL AND v.deleted_at IS NULL ORDER BY f.updated_at DESC LIMIT 5").bind(session.user_id).all(),
-          env.DB.prepare("SELECT id,title,url FROM bookmarks WHERE user_id=? ORDER BY updated_at DESC LIMIT 5").bind(session.user_id).all(),
-          env.DB.prepare("SELECT SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running,SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued,SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed FROM jobs WHERE user_id=?").bind(session.user_id).first<{running:number|null;queued:number|null;failed:number|null}>(),
-        ]);
-        response = json({ data: {
-          source: "api",
-          notes: { total: notes?.total ?? 0, updatedThisWeek: notes?.week ?? 0 },
-          recentFiles: files.results,
-          bookmarks: bookmarks.results,
-          tasksDue: [],
-          storage: null,
-          activity: [],
-          jobs: { running: jobs?.running ?? 0, queued: jobs?.queued ?? 0, failed: jobs?.failed ?? 0 },
-          backup: { status: "unknown", lastSuccessAt: null }
-        } });
-      }
     } else if (url.pathname === "/api/v1/vaults" && request.method === "GET") {
       const session = await currentSession(request, env);
       if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
