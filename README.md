@@ -1,18 +1,16 @@
 # Offorodo Space API
 
-Private backend for Offorodo Space. This repository contains the Cloudflare Worker API, D1 schema, and migrations.
+Cloudflare Worker API and D1 metadata store for Offorodo Space.
 
-## Responsibilities
+## Implemented on this branch
 
-- Serve the versioned API for the Offorodo Space frontend.
-- Keep authentication, authorization, and data access centralized.
-- Store structured metadata in Cloudflare D1.
-- Store file bytes separately (the initial design uses a private Telegram channel adapter; no Telegram credentials are committed here).
-- Coordinate long-running import/export jobs with the separate `offorodo-space-worker` repository.
+- Cookie-based owner login, session lookup, logout and CSRF validation.
+- PBKDF2-SHA-256 password verification with a required server-side pepper.
+- Login throttling and failed-login audit events.
+- User-owned vault listing/creation and basic Markdown note creation/list/detail.
+- Real frontend API adapter and a basic notes screen are in the frontend repository's matching feature branch.
 
-## Current status
-
-This is the initial API foundation. Authentication, Telegram storage, and production resource bindings are intentionally not enabled yet. Do not deploy publicly until authentication and rate limiting are implemented.
+Not implemented yet: public/password-protected page visibility, project/gallery publishing, file-byte storage, Telegram adapter, note editing/deletion, full worker protocol, backups, and production deployment. Do not describe these as available.
 
 ## Local development
 
@@ -20,25 +18,37 @@ Requirements: Node.js 22+ and npm.
 
 ```bash
 npm install
+cp .dev.vars.example .dev.vars
+# Set PASSWORD_PEPPER to a random value of at least 32 characters.
 npm run dev
 ```
 
-The Worker starts locally. The health endpoint is `GET /health`; API routes are under `/api/v1`.
-
 ## D1 setup
 
-Create a local D1 database by running:
+Apply migrations in order:
 
 ```bash
 npx wrangler d1 migrations apply offorodo-space-db --local
 ```
 
-For production, create the database in your own Cloudflare account, put its ID in `wrangler.jsonc`, then apply migrations with `--remote`. No Cloudflare account resources are created by this repository commit.
+For production, create the D1 database in your Cloudflare account, set its ID in `wrangler.jsonc`, then apply migrations with `--remote`. No account resources are created automatically.
 
-## Security
+## Owner bootstrap and secrets
 
+1. Generate a random pepper of at least 32 characters. Use the exact same value for the local bootstrap command and the Worker secret.
+2. Set the Worker secret: `npx wrangler secret put PASSWORD_PEPPER`.
+3. Set `ALLOWED_ORIGINS` to the exact frontend origin (no wildcard), using Worker vars.
+4. Run `PASSWORD_PEPPER='same-secret' node scripts/bootstrap-owner.mjs` locally. The script writes `bootstrap-owner.sql` with mode 0600 and prints its SHA-256.
+5. Review the SQL, then explicitly apply it to the intended D1 database. The script never contacts Cloudflare or applies SQL itself.
+
+The bootstrap script requires a 14-character minimum password. Never commit the generated SQL file or pepper.
+
+## Security boundaries
+
+- Session tokens are random and only their SHA-256 hashes are stored.
+- Browser state-changing requests require an allowed Origin and matching CSRF token.
+- Every vault/note read and write is scoped to the authenticated user.
+- File bytes are not stored in D1; external storage remains unimplemented.
 - Never commit secrets, session tokens, Telegram credentials, or database credentials.
-- Use Worker secrets for credentials.
-- All user-owned records must be scoped by authenticated user ID in every query.
-- Keep file content out of D1; store metadata and opaque storage references only.
-See [contract/README.md](contract/README.md) for the authoritative API and worker contract.
+
+See [contract/README.md](contract/README.md) and [contract/openapi.json](contract/openapi.json) for the authoritative API contract.
