@@ -31,10 +31,12 @@ try {
   const username = (await ask("Owner username: ")).trim();
   rl.close();
   const password = await secret("Owner password (minimum 14 characters): ");
+  const pepper = process.env.PASSWORD_PEPPER ?? "";
+  if (pepper.length < 32) throw new Error("Set PASSWORD_PEPPER to the same random secret configured on the Worker (at least 32 characters).");
   if (!/^[a-zA-Z0-9._-]{3,64}$/.test(username)) throw new Error("Username must be 3-64 characters: letters, numbers, dot, underscore or dash.");
   if (password.length < 14) throw new Error("Password must be at least 14 characters.");
   const salt = randomBytes(16).toString("base64url");
-  const derived = pbkdf2Sync(password, Buffer.from(salt, "base64url"), 100000, 32, "sha256").toString("base64url");
+  const derived = pbkdf2Sync(password + "\\\\0" + pepper, Buffer.from(salt, "base64url"), 100000, 32, "sha256").toString("base64url");
   const hash = `pbkdf2_sha256$100000$${salt}$${derived}`;
   const id = "usr_" + randomUUID().replaceAll("-", "");
   const email = `${username}@local.invalid`;
