@@ -225,13 +225,13 @@ export default {
           const content = typeof body?.content === "string" ? body.content : "";
           const name = path.split("/").filter(Boolean).at(-1) ?? "";
           if (!vault) response = error("not_found", "Vault not found.", 404);
-          else if (!path.startsWith("/") || path.length > 1024 || path.split("/").some((part) => part === "." || part === "..") || path.split("/").filter(Boolean).length !== 1 || !name.toLowerCase().endsWith(".md") || new TextEncoder().encode(content).length > 524288) response = error("validation_failed", "Use a root-level .md path and note content up to 512 KiB.", 422);
+          else if (path !== `/${name}` || path.length > 1024 || path.split("/").some((part) => part === "." || part === "..") || path.split("/").filter(Boolean).length !== 1 || !name.toLowerCase().endsWith(".md") || new TextEncoder().encode(content).length > 524288) response = error("validation_failed", "Use a root-level .md path and note content up to 512 KiB.", 422);
           else {
             const fileId = id("fil");
             const now = new Date().toISOString();
             const digest = await sha256(content);
             try {
-              await env.DB.prepare("INSERT INTO files (id,vault_id,path,name,kind,mime_type,size_bytes,sha256,content,created_at,updated_at) VALUES (?,?,?,?,'file','text/markdown',?,?,?,?,?,?)")
+              await env.DB.prepare("INSERT INTO files (id,vault_id,path,name,kind,mime_type,size_bytes,sha256,content,created_at,updated_at) VALUES (?,?,?,?,'file','text/markdown',?,?,?,?,?)")
                 .bind(fileId, notesMatch[1], path, name, new TextEncoder().encode(content).length, digest, content, now, now).run();
               response = json({ data: { id: fileId, vault_id: notesMatch[1], path, content, content_sha256: digest, revision: 1, created_at: now, updated_at: now, name } }, 201);
             } catch { response = error("conflict", "A note with that title already exists in this vault.", 409); }
