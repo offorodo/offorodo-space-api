@@ -307,6 +307,34 @@ export default {
           const result=await env.DB.prepare("UPDATE collections SET deleted_at=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(now,now,collectionMatch[1],checked.session.user_id).run();
           response=result.meta.changes?new Response(null,{status:204,headers:{"cache-control":"no-store"}}):error("not_found","Collection not found.",404);
         }
+      } else if (url.pathname === "/api/v1/homepage" && request.method === "GET") {
+        const session = await currentSession(request, env);
+        if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+        else {
+          const row = await env.DB.prepare("SELECT config_json FROM homepage_config WHERE user_id=?").bind(session.user_id).first<{config_json:string}>();
+          response = json({data: row ? JSON.parse(row.config_json) : {title:"A place for things worth keeping",description:"Projects, notes, photographs and ideas, gathered with care.",show_projects:true,show_bookmarks:false,show_collections:false}});
+        }
+      } else if (url.pathname === "/api/v1/homepage" && request.method === "PATCH") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const body = await bodyJson(request);
+          const title = typeof body?.title === "string" ? body.title.trim().slice(0,120) : "";
+          const description = typeof body?.description === "string" ? body.description.trim().slice(0,300) : "";
+          if (!title || !description) response = error("validation_failed","Homepage title and description are required.",422);
+          else {
+            const config = {title,description,show_projects:body?.show_projects===true,show_bookmarks:body?.show_bookmarks===true,show_collections:body?.show_collections===true};
+            await env.DB.prepare("INSERT INTO homepage_config (user_id,config_json,updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET config_json=excluded.config_json,updated_at=excluded.updated_at").bind(checked.session.user_id,JSON.stringify(config),new Date().toISOString()).run();
+            response = json({data:config});
+          }
+        }
+      } else if (url.pathname === "/api/v1/public/homepage" && request.method === "GET") {
+        const owner = await env.DB.prepare("SELECT id FROM users WHERE role='owner' AND status='active' LIMIT 1").first<{id:string}>();
+        if (!owner) response = json({data:null});
+        else {
+          const row = await env.DB.prepare("SELECT config_json FROM homepage_config WHERE user_id=?").bind(owner.id).first<{config_json:string}>();
+          response = json({data:row ? JSON.parse(row.config_json) : {title:"A place for things worth keeping",description:"Projects, notes, photographs and ideas, gathered with care.",show_projects:true,show_bookmarks:false,show_collections:false}});
+        }
       } else if (url.pathname === "/api/v1/bookmarks" && request.method === "GET") {
         const session = await currentSession(request, env);
         if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
