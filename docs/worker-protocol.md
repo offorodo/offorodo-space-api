@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Proposed design.** Not implemented, not tested. |
+| **Status** | Wire format: `contract/openapi.json` (authoritative). Server side not implemented. |
 | **Protocol version** | `1` (header `X-Worker-Protocol: 1`) |
 | **Date** | 2026-12-21 (revision 2, same day) |
 | **Revision 2 changes** | Codespaces started manually is the primary host; Actions optional. Backup procedure now captures inline note content (revision 1 omitted it: a defect). Added the reserved `replicate` job type. Notes on Telegram's deletion limit. No wire-format changes, so protocol version stays `1`. |
@@ -16,7 +16,7 @@ The worker is a **short-lived, host-agnostic process** (GitHub Codespaces, GitHu
 ## 1. Design principles
 
 1. **Pull, not push.** The API cannot call into a Codespace. The worker polls for work.
-2. **Lease + fencing.** A claimed job is leased for a short time. Every claim issues a fresh `lease_token`. A stale token can never write (`409 lease_lost`).
+2. **Lease + fencing.** A claimed job is leased for a short time. Every claim issues a fresh lease token. A stale token can never write (`409 lease_lost`).
 3. **Resumable by construction.** Work is split into batches; after each batch the worker saves a checkpoint. A replacement worker resumes from the last checkpoint.
 4. **Idempotent batches.** Re-sending any batch (same job, same `batch_id`) is safe.
 5. **Verify before success.** A job reaches `succeeded` only after the API verifies the result (section 9). The worker saying "done" is not enough.
@@ -56,14 +56,14 @@ Every worker request includes headers:
 |---|---|
 | `X-Worker-Protocol` | `1` |
 | `X-Worker-Id` | Self-chosen id for this process instance (UUID generated at start). Informational + used to detect a second worker contending for a lease. |
-| `X-Worker-Runtime` | `codespaces | actions | local | other` (informational) |
-| `Idempotency-Key` | Required on POST routes that mutate (batches use `batch_id` instead). |
+| `Idempotency-Key` | Required on release, complete, fail and cancel-ack. |
+| `X-Lease-Token` | Required on every job-scoped request. |
 
-Unsupported protocol version → `400 unsupported_protocol` with `details.supported: [1]`.
+Unsupported protocol version → `400 unsupported_protocol`.
 
 ### 3.3 Why not give the worker the Telegram bot token
 
-Proposed decision D4: the worker relays all provider traffic through the API (section 7). This keeps the single copy of the token in the API, lets the API count every storage operation, and means a leaked worker credential can be revoked without rotating the bot token. Cost: every part transfer is an API request (counted against 100,000/day) and an extra hop. If measurements (spike S10) show this is too expensive, a later protocol version may add an opt-in `direct_provider` mode; it is **not** part of protocol 1.
+Proposed decision D4: the worker relays all provider traffic through the API (the design's storage relay, not part of contract 1.0.0). This keeps the single copy of the token in the API, lets the API count every storage operation, and means a leaked worker credential can be revoked without rotating the bot token. Cost: every part transfer is an API request (counted against 100,000/day) and an extra hop. If measurements (spike S10) show this is too expensive, a later protocol version may add an opt-in `direct_provider` mode; it is **not** part of protocol 1.
 
 ---
 
@@ -73,7 +73,7 @@ The resource shape is the one in `api-contract.md` section 10. Worker-relevant f
 
 | Field | Notes |
 |---|---|
-| `type` | `vault_import | vault_export | bulk_upload | bulk_download | backup | restore | index | verify_integrity | bulk_migration | bookmark_metadata | replicate` (`replicate` is reserved until a second provider is approved) |
+| `type` | `vault_import | vault_export | backup | restore | reindex` |
 | `params` | Type-specific, validated by the API at creation. Contains **no secrets**. |
 | `attempt` | Increments on each claim. |
 | `max_attempts` | Default 5. |
@@ -119,54 +119,18 @@ Rules:
 
 ### 5.1 `POST /api/v1/worker/claim`
 
-Request:
+Body: `{ "worker_id", "capabilities": [job types] }`. `200` returns `data.job` (`id`, `type`, `params`,
+`attempt`, `max_attempts`, `checkpoint`) and `data.lease` (`token`, `expires_at`, `ttl_s`,
+`heartbeat_every_s`). `204` when nothing is eligible. See `contract/fixtures/claim.response.json`.
 
-```json
-{ "worker_id": "6f1c…", "capabilities": ["vault_import", "vault_export", "backup", "restore", "verify_integrity"],
-  "runtime": { "kind": "codespaces", "max_runtime_s": 14400, "free_disk_mb": 20000 } }
-```
+- Eligible: `status = queued`, `run_after <= now`, type in `capabilities`, oldest first.
+- Atomic: one statement moves the row from `queued` to `running`, sets the lease and adds one to `attempt`.
 
-`200` (job claimed):
+### 5.2 Heartbeat
 
-```json
-{ "data": {
-    "job": { "id": "job_01J…", "type": "vault_import", "params": { "vault_id": "vlt_01J…", "archive_object_id": "obj_01J…",
-             "options": { "include_hidden": true, "include_git": false, "symlinks": "skip" } },
-             "attempt": 2, "max_attempts": 5, "checkpoint": { "seq": 17, "data": { "next_entry": 4200 } },
-             "progress": { "total_items": 10432, "completed_items": 4200, "failed_items": 1 } },
-    "lease": { "token": "ls_9c3a…", "expires_at": "2026-12-21T10:01:30.000Z", "ttl_s": 90, "heartbeat_every_s": 30 },
-    "limits": { "part_size": 16777216, "max_batch_items": 200, "max_checkpoint_bytes": 65536 } } }
-```
-
-`204 No Content` with `Retry-After: <seconds>` when no eligible job exists. The API returns a hint that grows when idle (15 s → 60 s) to protect the request budget.
-
-Claim rules:
-- Eligible: `status = queued`, `run_after <= now`, type ∈ `capabilities`, oldest first.
-- Atomic: one D1 statement updates `status`, `lease_token`, `lease_expires_at`, `attempt = attempt + 1`, `worker_id` where the row is still `queued`. If two workers race, only one row update succeeds.
-- A worker may hold **at most one** lease per credential in protocol 1.
-
-### 5.2 Heartbeat (renews lease, reports progress, saves checkpoint)
-
-`POST /api/v1/worker/jobs/:id/heartbeat`
-
-```json
-{ "lease_token": "ls_9c3a…",
-  "progress": { "phase": "uploading", "total_items": 10432, "completed_items": 4310, "failed_items": 1,
-                "bytes_total": 734003200, "bytes_done": 311000000, "message": "Uploading attachments" },
-  "checkpoint": { "seq": 18, "data": { "next_entry": 4310 } } }
-```
-
-`checkpoint` is optional on a heartbeat; progress is always accepted. `200`:
-
-```json
-{ "data": { "lease": { "expires_at": "2026-12-21T10:02:00.000Z" },
-            "cancel_requested": false, "pause": null, "budget": { "d1_rows_written_remaining": 61234 } } }
-```
-
-- Lease TTL **90 s**, heartbeat **every 30 s**. One missed heartbeat is tolerated; three consecutive losses expire the lease.
-- Stale token → `409 lease_lost`. The worker must stop writing immediately and exit the job (it may re-enter claim).
-- Heartbeat writes **one job row** (progress + lease + checkpoint). That is the whole per-heartbeat D1 cost.
-- `pause: { "reason": "daily_budget", "until": "…" }` tells the worker to checkpoint, call `release`, and sleep (section 11).
+`POST /api/v1/worker/jobs/:id/heartbeat` with the lease header and optional `progress` and
+`checkpoint: {seq, data}`. Returns `data.lease` (`expires_at`, `ttl_s`) and `data.cancel_requested`.
+Lease TTL 90 s; heartbeat every 30 s. A stale token gets `409 lease_lost`.
 
 ### 5.3 Lease expiry reaper
 
@@ -181,7 +145,8 @@ The reaper must stay under the 10 ms CPU limit: it processes at most N jobs per 
 
 ### 5.4 Voluntary release
 
-`POST /api/v1/worker/jobs/:id/release` `{ "lease_token", "reason": "shutting_down|budget_pause|host_idle", "checkpoint": {…} }` → job back to `queued` (`run_after` set for budget pauses), **attempt not penalised** (the API decrements the counter for voluntary releases). Workers should call this on SIGTERM and before sleeping.
+`POST /api/v1/worker/jobs/:id/release` `{ "reason", "retry_after_s" }` returns the job to `queued`
+without using up an attempt.
 
 ---
 
@@ -207,37 +172,18 @@ A job that cannot resume safely must fail with `error.code = "checkpoint_unusabl
 
 ---
 
-## 7. Storage relay (worker ↔ API ↔ Telegram)
+## 7. File transfer
 
-All routes require `storage:relay`. The worker never receives Telegram identifiers or tokens.
-
-| Method & path | Purpose |
-|---|---|
-| `POST /api/v1/worker/storage/objects` | Declare an object `{job_id, sha256, size, mime_type?, purpose}`. Returns `{object_id, parts_total, part_size, dedupe}`. `dedupe: true` means a verified object with this hash already exists; no upload needed. |
-| `PUT /api/v1/worker/storage/objects/:id/parts/:n` | Upload part `n` (binary; headers `X-Part-SHA256`, `X-Lease-Token`). ≤ 16 MiB. |
-| `POST /api/v1/worker/storage/objects/:id/finalize` | Close the object; API assembles the chunk map and runs size verification. Returns `integrity: uploaded|size_checked`. |
-| `POST /api/v1/worker/storage/objects/:id/verify` | Request hash-level verification (see below). |
-| `GET /api/v1/worker/storage/objects/:id/parts/:n` | Download part `n` (binary). |
-| `GET /api/v1/worker/storage/objects/:id` | State: `{size, sha256, parts_total, integrity}`. |
-
-Integrity levels (also used in the user API):
-
-| Level | How | Who computes |
-|---|---|---|
-| `uploaded` | Provider accepted every part. | API |
-| `size_checked` | Provider-reported size equals declared size for each part. | API |
-| `hash_verified` | Parts re-downloaded and their SHA-256 matched the declared hashes, and the combined hash matched the declared object hash. | **The worker** downloads parts through `GET …/parts/:n` and reports `{part_sha256[]}`; the API compares to declared values and, if equal, records `hash_verified`. |
-
-Rules:
-- A file or version becomes visible to users as `verified` only at `hash_verified` for worker-written objects. The API alone never trusts the worker's *claim*: it compares hashes the worker reports with the hashes the worker declared **and** with the Telegram-reported part sizes; for interactive user uploads where no worker exists, level `size_checked` is the minimum and a background `verify_integrity` job raises it to `hash_verified`.
-- The API may sample-verify: for any object the worker marked verified, the API can re-hash a random part itself during a later request when budget allows (spike S6 decides feasibility).
-- Rate pacing: the API serializes Telegram uploads to ≤ 1 message/second per channel and honours `retry_after` on 429 (research doc T6). Workers must expect `429 rate_limited` with `Retry-After` and obey it.
-- Provider errors: `502 storage_provider_error` (retryable), `503 storage_unavailable` (retryable), `507 storage_quota_exceeded` (not retryable).
-- **No deletion through the relay in protocol 1.** Mirrors of the Bot API docs report a 48-hour limit on `deleteMessage` (unconfirmed), so old Telegram chunks cannot be reliably removed anyway; abandoned uploads simply stay unreferenced.
+The worker uses the job-scoped `source`, `artifacts`, `files` and `export` routes in the spec. They are
+**provisional**: they never expose provider identifiers, but send each file in one request, so large
+files need a chunked replacement before real storage is enabled.
 
 ---
 
 ## 8. Job-type procedures
+
+> Processing and safety rules apply. Route names in this section are design notes; the routes that
+> exist in contract 1.0.0 are those in the spec (section 7).
 
 Common to all: claim → loop {work a batch → heartbeat/checkpoint} → `complete` → API verifies → terminal state.
 
@@ -313,13 +259,8 @@ Follow the same claim/heartbeat/checkpoint/complete skeleton. `bulk_migration` i
 
 ## 9. Completion and verification
 
-`POST /api/v1/worker/jobs/:id/complete`
-
-```json
-{ "lease_token": "ls_9c3a…",
-  "result": { "totals": { "entries": 10432, "files": 10211, "folders": 221, "bytes": 734003200 },
-              "skipped": 15, "warnings": 3, "manifest_sha256": "…" } }
-```
+`POST /api/v1/worker/jobs/:id/complete` with `{ "result": { … } }`, the lease header and an
+`Idempotency-Key`. Fixtures in `contract/fixtures/` show the bodies.
 
 The API **recomputes** from its own state and compares:
 
@@ -335,12 +276,8 @@ Outcomes:
 - All pass → `succeeded`, vault flag `import_in_progress` cleared.
 - Any fail → `422 verification_failed` with a list; the job stays `running` for the worker to fix (up to 2 re-complete attempts), otherwise `failed` with `error.code = "verification_failed"`. The target vault is left flagged `import_incomplete`; nothing is deleted.
 
-`POST /api/v1/worker/jobs/:id/fail`:
-
-```json
-{ "lease_token": "ls_9c3a…", "error": { "code": "storage_provider_error", "message": "429 from provider", "retryable": true },
-  "checkpoint": { "seq": 21, "data": { … } } }
-```
+`POST /api/v1/worker/jobs/:id/fail` with `{ "error": { "code", "message", "retryable" }, "details" }`,
+the lease header and an `Idempotency-Key`.
 
 - Retryable and attempts left → `queued` with backoff `min(30 s · 2^attempt, 1 h)` plus jitter.
 - Non-retryable (`unsafe_archive`, `integrity_mismatch` on the archive, `invalid_params`, `checkpoint_unusable`) → `failed` immediately.

@@ -41,3 +41,4 @@ For production, create the database in your own Cloudflare account, put its ID i
 - Use Worker secrets for credentials.
 - All user-owned records must be scoped by authenticated user ID in every query.
 - Keep file content out of D1; store metadata and opaque storage references only.
+See [contract/README.md](contract/README.md) for the authoritative API and worker contract.

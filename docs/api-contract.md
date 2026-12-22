@@ -3,7 +3,8 @@
 | | |
 |---|---|
 | **Status** | **Proposed design.** Nothing in this document is verified as implemented. |
-| **Contract version** | `1.0.0-draft.2` |
+| **Authority** | `contract/openapi.json` (1.0.0) overrides this document for every route it lists. |
+| **Draft version** | `1.0.0-draft.2` |
 | **Date** | 2026-12-21 (draft.2 same day) |
 | **Changes in draft.2** | (1) `POST /auth/bootstrap` removed: owner creation is a local script, not an HTTP route. (2) Storage objects gain `replicas` and `durability`; Telegram is a best-effort provider (`architecture-decisions.md`). (3) Backups now include inline note content and versions (draft.1 omitted them: a defect). (4) Password hashing section reflects the Workers PBKDF2 constraint. |
 | **Reconciliation needed** | The existing `migrations/0001_initial.sql` and `src/index.ts` were not visible when this was written. Table and column names here are logical; map them to the real schema before implementing. |
@@ -654,7 +655,7 @@ Common job resource for all types:
   "poll_after_ms": 3000 }
 ```
 
-- `type`: `vault_import | vault_export | bulk_upload | bulk_download | backup | restore | index | verify_integrity | bulk_migration | bookmark_metadata | replicate | ignis_session` (`replicate` reserved for a second provider; `ignis_session` P3).
+- `type`: `vault_import | vault_export | backup | restore | reindex` in contract 1.0.0. Other types are later additions.
 - `status`: `awaiting_input | queued | running | paused | cancelling | cancelled | succeeded | failed`.
 - `phase`: type-specific string (e.g. `scanning`, `uploading`, `verifying`, `committing`).
 - `paused` always has `pause_reason` (`daily_budget | owner_request`).
@@ -814,6 +815,7 @@ Worker-facing routes (`/api/v1/worker/*`) are specified in `worker-protocol.md`.
 | 409 | `job_state_conflict` | Transition not allowed from current status. |
 | 409 | `upload_incomplete` | Missing parts on `complete`. |
 | 409 | `integrity_not_verified` | Object not verified yet. |
+| 409 | `job_cancelled` | Job was cancelled; stop and acknowledge (worker routes). |
 | 409 | `lease_lost` | Worker lease expired or superseded (worker routes). |
 | 410 | `expired` | Export/upload/token expired. |
 | 412 | `revision_conflict` | `If-Match` does not match. |

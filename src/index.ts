@@ -47,9 +47,9 @@ export default {
         response = json({ ok: false, api: API_VERSION, database: "unavailable" }, 503);
       }
     } else if (url.pathname.startsWith("/api/")) {
-      response = json({ error: { code: "NOT_IMPLEMENTED", message: "This API route is not available yet." } }, 501);
+      response = json({ error: { code: "not_implemented", message: "This API route is not available yet." } }, 501);
     } else {
-      response = json({ error: { code: "NOT_FOUND", message: "Route not found." } }, 404);
+      response = json({ error: { code: "not_found", message: "Route not found." } }, 404);
     }
 
     const headers = new Headers(response.headers);

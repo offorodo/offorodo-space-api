@@ -19,7 +19,7 @@ describe("Offorodo Space API", () => {
   it("returns a JSON 404 for unknown routes", async () => {
     const response = await worker.fetch(new Request("https://api.example.test/missing"), env);
     expect(response.status).toBe(404);
-    expect(await response.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+    expect(await response.json()).toMatchObject({ error: { code: "not_found" } });
   });
 
   it("does not reflect an untrusted CORS origin", async () => {
