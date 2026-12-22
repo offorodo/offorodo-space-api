@@ -175,7 +175,7 @@ export default {
       if ("response" in checked) response = checked.response;
       else {
         await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").bind(new Date().toISOString(), checked.session.id).run();
-        response = json({ data: { ok: true } }, 200, { "set-cookie": cookie("", 0) });
+        response = new Response(null, { status: 204, headers: { "cache-control": "no-store", "set-cookie": cookie("", 0) } });
       }
     } else if (url.pathname === "/api/v1/vaults" && request.method === "GET") {
       const session = await currentSession(request, env);
@@ -190,7 +190,7 @@ export default {
       else {
         const body = await bodyJson(request);
         const name = typeof body?.name === "string" ? body.name.trim() : "";
-        if (!name || name.length > 100) response = error("validation_failed", "Vault name is required (100 characters maximum).", 422);
+        if (!name || name.length > 200) response = error("validation_failed", "Vault name is required (100 characters maximum).", 422);
         else {
           const vaultId = id("vlt");
           const now = new Date().toISOString();
@@ -210,7 +210,7 @@ export default {
           const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(notesMatch[1], session.user_id).first();
           if (!vault) response = error("not_found", "Vault not found.", 404);
           else {
-            const rows = await env.DB.prepare("SELECT id,name,path,content,size_bytes,created_at,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND name LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC")
+            const rows = await env.DB.prepare("SELECT id,vault_id,name,path,content,sha256 AS content_sha256,current_version AS revision,size_bytes,created_at,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND name LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC")
               .bind(notesMatch[1], session.user_id).all();
             response = json({ data: rows.results });
           }
@@ -221,19 +221,19 @@ export default {
         else {
           const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(notesMatch[1], checked.session.user_id).first();
           const body = await bodyJson(request);
-          const title = typeof body?.title === "string" ? body.title.trim() : "";
+          const path = typeof body?.path === "string" ? body.path : "";
           const content = typeof body?.content === "string" ? body.content : "";
+          const name = path.split("/").filter(Boolean).at(-1) ?? "";
           if (!vault) response = error("not_found", "Vault not found.", 404);
-          else if (!title || title.length > 180 || new TextEncoder().encode(content).length > 524288) response = error("validation_failed", "A title is required and note content must be at most 512 KiB.", 422);
+          else if (!path.startsWith("/") || path.length > 1024 || path.split("/").some((part) => part === "." || part === "..") || path.split("/").filter(Boolean).length !== 1 || !name.toLowerCase().endsWith(".md") || new TextEncoder().encode(content).length > 524288) response = error("validation_failed", "Use a root-level .md path and note content up to 512 KiB.", 422);
           else {
             const fileId = id("fil");
             const now = new Date().toISOString();
-            const name = title.endsWith(".md") ? title : `${title}.md`;
-            const path = `/${name}`;
+            const digest = await sha256(content);
             try {
-              await env.DB.prepare("INSERT INTO files (id,vault_id,path,name,kind,mime_type,size_bytes,content,created_at,updated_at) VALUES (?,?,?,?,'file','text/markdown',?,?,?,?)")
-                .bind(fileId, notesMatch[1], path, name, new TextEncoder().encode(content).length, content, now, now).run();
-              response = json({ data: { id: fileId, title: name.replace(/\.md$/i, ""), name, path, content, created_at: now, updated_at: now } }, 201);
+              await env.DB.prepare("INSERT INTO files (id,vault_id,path,name,kind,mime_type,size_bytes,sha256,content,created_at,updated_at) VALUES (?,?,?,?,'file','text/markdown',?,?,?,?,?,?)")
+                .bind(fileId, notesMatch[1], path, name, new TextEncoder().encode(content).length, digest, content, now, now).run();
+              response = json({ data: { id: fileId, vault_id: notesMatch[1], path, content, content_sha256: digest, revision: 1, created_at: now, updated_at: now, name } }, 201);
             } catch { response = error("conflict", "A note with that title already exists in this vault.", 409); }
           }
         }
