@@ -1,8 +1,13 @@
 # Contract 1.0.0
 
 `openapi.json` is the authority for every route it lists. Where another document differs, the spec
-wins. `x-implemented: true` marks what the API serves today (only `/health` and `/api/v1/status`).
-Design routes in `docs/api-contract.md` that are not in the spec are not agreed yet.
+wins. `x-implemented: true` marks routes present in the current API handler. It is a code-status
+marker, not proof that the route has passed a real D1 integration test or is deployed.
+
+The current handler includes health/status, cookie login/session/logout, vault list/create, and
+basic Markdown note list/create/detail. Public publishing, per-item password access, note update/delete,
+projects/gallery, file-byte storage, Telegram storage, and `/api/v1/worker/*` remain unimplemented.
+Routes described only in `docs/api-contract.md` are design material, not live endpoints.
 
 ## Decisions
 | Topic | Decision | Why |
