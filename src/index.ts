@@ -1,6 +1,7 @@
 export interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
+  PASSWORD_PEPPER?: string;
 }
 
 const API_VERSION = "v1";
@@ -47,17 +48,17 @@ function toB64(value: Uint8Array): string {
   for (const b of value) raw += String.fromCharCode(b);
   return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
-async function passwordHash(password: string, salt: Uint8Array, iterations = PBKDF2_ITERATIONS): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+async function passwordHash(password: string, salt: Uint8Array, pepper: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(`${password}\\0${pepper}`), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
   return toB64(new Uint8Array(bits));
 }
-async function verifyPassword(password: string, encoded: string | null): Promise<boolean> {
+async function verifyPassword(password: string, encoded: string | null, pepper: string): Promise<boolean> {
   const parts = encoded?.split("$") ?? [];
   const validFormat = parts.length === 4 && parts[0] === "pbkdf2_sha256" && Number(parts[1]) === PBKDF2_ITERATIONS;
   const salt = validFormat ? fromB64(parts[2]) : new Uint8Array(16);
   const expected = validFormat ? fromB64(parts[3]) : new Uint8Array(32);
-  const actual = fromB64(await passwordHash(password, salt));
+  const actual = fromB64(await passwordHash(password, salt, pepper));
   let diff = expected.length ^ actual.length;
   for (let i = 0; i < Math.max(expected.length, actual.length); i++) diff |= (expected[i] ?? 0) ^ (actual[i] ?? 0);
   return validFormat && diff === 0;
@@ -139,14 +140,16 @@ export default {
       const password = typeof body?.password === "string" ? body.password : "";
       if (!username || !password || username.length > 64 || password.length > 1024) {
         response = error("validation_failed", "Enter a valid username and password.", 422);
+      } else if (!env.PASSWORD_PEPPER || env.PASSWORD_PEPPER.length < 32) {
+        response = error("server_not_configured", "Authentication is not configured.", 503);
       } else if (origin && !allowed.includes(origin)) {
         response = error("origin_not_allowed", "This request origin is not allowed.", 403);
       } else {
         const user = await env.DB.prepare("SELECT id, username, role, password_hash FROM users WHERE username = ? COLLATE NOCASE AND status = 'active'").bind(username).first<{id:string;username:string;role:string;password_hash:string|null}>();
-        const key = await sha256(`${username.toLowerCase()}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`);
+        const key = await sha256(`${env.PASSWORD_PEPPER}:${username.toLowerCase()}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`);
         const attempt = await env.DB.prepare("SELECT failures, locked_until FROM login_attempts WHERE key = ?").bind(key).first<{failures:number;locked_until:string|null}>();
         const locked = !!attempt?.locked_until && attempt.locked_until > new Date().toISOString();
-        const valid = await verifyPassword(password, user?.password_hash ?? null);
+        const valid = locked ? false : await verifyPassword(password, user?.password_hash ?? null, env.PASSWORD_PEPPER);
         if (locked || !user || !valid) {
           if (!locked) {
             const failures = (attempt?.failures ?? 0) + 1;
@@ -155,6 +158,7 @@ export default {
               VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET failures = excluded.failures,
               locked_until = excluded.locked_until`).bind(key, failures, new Date().toISOString(), lockMs ? new Date(Date.now() + lockMs).toISOString() : null).run();
           }
+          await env.DB.prepare("INSERT INTO audit_events (id,user_id,action,metadata_json) VALUES (?,NULL,?,?)").bind(id("evt"), "auth.login_failed", JSON.stringify({ username_hash: await sha256(username.toLowerCase()), ip_hash: await sha256(`${env.PASSWORD_PEPPER}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`), reason: locked ? "rate_limited" : "invalid_credentials" })).run();
           response = error(locked ? "rate_limited" : "invalid_credentials", locked ? "Too many attempts. Try again later." : "Invalid username or password.", locked ? 429 : 401, locked ? { "retry-after": "60" } : {});
         } else {
           await env.DB.prepare("DELETE FROM login_attempts WHERE key = ?").bind(key).run();
