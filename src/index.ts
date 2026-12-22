@@ -182,7 +182,7 @@ export default {
       if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
       else {
         const result = await env.DB.prepare("SELECT id,name,description,created_at,updated_at FROM vaults WHERE user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC").bind(session.user_id).all();
-        response = json({ data: result.results });
+        response = json({ data: result.results, page: { limit: 50, next_cursor: null, has_more: false } });
       }
     } else if (url.pathname === "/api/v1/vaults" && request.method === "POST") {
       const checked = await requireMutation(request, env);
@@ -197,7 +197,7 @@ export default {
           try {
             await env.DB.prepare("INSERT INTO vaults (id,user_id,name,description,created_at,updated_at) VALUES (?,?,?,?,?,?)")
               .bind(vaultId, checked.session.user_id, name, typeof body?.description === "string" ? body.description.slice(0, 500) : null, now, now).run();
-            response = json({ data: { id: vaultId, name, created_at: now, updated_at: now } }, 201);
+            response = json({ data: { id: vaultId, name, description: typeof body?.description === "string" ? body.description.slice(0, 500) : null, created_at: now, updated_at: now } }, 201);
           } catch { response = error("conflict", "A vault with that name already exists.", 409); }
         }
       }
@@ -210,10 +210,22 @@ export default {
           const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(notesMatch[1], session.user_id).first();
           if (!vault) response = error("not_found", "Vault not found.", 404);
           else {
-            const rows = await env.DB.prepare("SELECT id,vault_id,path,content,sha256 AS content_sha256,current_version AS revision,created_at,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND name LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC")
+            const rows = await env.DB.prepare("SELECT id,vault_id,path,current_version AS revision,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND name LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50")
               .bind(notesMatch[1], session.user_id).all();
-            response = json({ data: rows.results });
+            response = json({ data: rows.results, page: { limit: 50, next_cursor: null, has_more: false } });
           }
+        }
+      } else if (url.pathname.startsWith("/api/v1/notes/") && request.method === "GET") {
+        const session = await currentSession(request, env);
+        if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+        else {
+          const noteId = url.pathname.slice("/api/v1/notes/".length);
+          const note = await env.DB.prepare(`SELECT f.id,f.vault_id,f.path,f.content,f.sha256 AS content_sha256,
+            f.current_version AS revision,f.created_at,f.updated_at
+            FROM files f JOIN vaults v ON v.id=f.vault_id
+            WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.kind='file'
+              AND f.deleted_at IS NULL AND f.name LIKE '%.md'`).bind(noteId, session.user_id).first();
+          response = note ? json({ data: note }) : error("not_found", "Note not found.", 404);
         }
       } else if (notesMatch && request.method === "POST") {
         const checked = await requireMutation(request, env);
