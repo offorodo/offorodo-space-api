@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "offorodo-space-api",
+  "vars": { "ALLOWED_ORIGINS": "https://offorodo-space.vercel.app" },
   "main": "src/index.ts",
   "compatibility_date": "2026-12-21",
   "observability": {
@@ -15,7 +16,7 @@
     {
       "binding": "DB",
       "database_name": "offorodo-space-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "647dd69b-6929-4083-9564-dd2e006d27cb",
       "migrations_dir": "migrations"
     }
   ]
