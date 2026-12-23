@@ -83,6 +83,31 @@ async function restore(env: Env, session: Session, type: string, itemId: string)
   return noContent();
 }
 
+async function clearTrash(env: Env, session: Session) {
+  const summary = await env.DB.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM projects WHERE user_id=? AND deleted_at IS NOT NULL) +
+      (SELECT COUNT(*) FROM bookmarks WHERE user_id=? AND deleted_at IS NOT NULL) +
+      (SELECT COUNT(*) FROM collections WHERE user_id=? AND deleted_at IS NOT NULL) +
+      (SELECT COUNT(*) FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md') AS count,
+      (SELECT COALESCE(SUM(length(title)+length(description)+length(url)+length(coalesce(repository_url,''))+length(coalesce(preview_url,''))+length(category)+length(tags_json)),0) FROM projects WHERE user_id=? AND deleted_at IS NOT NULL) +
+      (SELECT COALESCE(SUM(length(title)+length(url)+length(coalesce(description,''))+length(tags_json)),0) FROM bookmarks WHERE user_id=? AND deleted_at IS NOT NULL) +
+      (SELECT COALESCE(SUM(length(title)+length(description)),0) FROM collections WHERE user_id=? AND deleted_at IS NOT NULL) +
+      (SELECT COALESCE(SUM(f.size_bytes),0) FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md') AS bytes
+  `).bind(session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id).first<{count:number;bytes:number}>();
+  const count = summary?.count ?? 0;
+  const bytes = summary?.bytes ?? 0;
+  if (!count) return json({ data: { count: 0, bytes: 0 } });
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM projects WHERE user_id=? AND deleted_at IS NOT NULL").bind(session.user_id),
+    env.DB.prepare("DELETE FROM bookmarks WHERE user_id=? AND deleted_at IS NOT NULL").bind(session.user_id),
+    env.DB.prepare("DELETE FROM collections WHERE user_id=? AND deleted_at IS NOT NULL").bind(session.user_id),
+    env.DB.prepare("DELETE FROM files WHERE id IN (SELECT f.id FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md')").bind(session.user_id),
+  ]);
+  await recordActivity(env, session.user_id, "trash.cleared", "trash", null, { count, bytes });
+  return json({ data: { count, bytes } });
+}
+
 async function search(env: Env, userId: string, query: string) {
   const q = query.trim().toLowerCase().slice(0, 100);
   if (!q) return [];
@@ -179,15 +204,15 @@ async function routes(request: Request, env: Env, url: URL): Promise<Response | 
     return json({ data: await overview(env, session.user_id) });
   }
 
-  const isPassword = path === "/api/v1/auth/password" && request.method === "POST";
+  const isPassword = path === "/api/v1/auth/password" && request.method === "POST";\n  const isClearTrash = path === "/api/v1/trash" && request.method === "DELETE";
   const isRevoke = sessionMatch && request.method === "DELETE";
   const isRestore = restoreMatch && request.method === "POST";
-  if (!isPassword && !isRevoke && !isRestore) return null;
+  if (!isPassword && !isRevoke && !isRestore && !isClearTrash) return null;
 
   const checked = await requireMutation(request, env);
   if (checked.response) return checked.response;
   const session = checked.session;
-  if (isPassword) return changePassword(request, env, session);
+  if (isPassword) return changePassword(request, env, session);\n  if (isClearTrash) return clearTrash(env, session);
   if (isRestore) return restore(env, session, restoreMatch[1], restoreMatch[2]);
   const target = sessionMatch![1];
   if (target === session.id) return error("validation_failed", "Use Sign out to end this session.", 422);
