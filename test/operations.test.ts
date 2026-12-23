@@ -49,8 +49,9 @@ function render(post: () => Response | Promise<Response> = () => new Response(nu
 }
 
 async function connect(label = "Main", token = "tok-main") {
-  const { data } = await call("accounts", { provider: "render", label, values: { token } });
-  const account = data.accounts.find((a: any) => a.label === label).id;
+  const response = await call("accounts", { provider: "render", label, values: { token } });
+  expect(response.status, `connect account failed: ${JSON.stringify(response)}`).toBe(201);
+  const account = response.data.accounts.find((a: any) => a.label === label).id;
   await call(`accounts/${account}/inventory`);
   return account as string;
 }
