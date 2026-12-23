@@ -114,3 +114,9 @@ it("reads Railway workspaces, repositories and storage, and survives refused sto
   const second = await sync(adapter("railway"), { token: "t" }, first.resources);
   expect(second.resources.map((r) => r.sync)).toEqual(["current", "stale"]);
 });
+
+it("maps Deplexo apps with their address", async () => {
+  stub((url) => url.endsWith("/me") ? { apps: [{ id: "a1", name: "bot", status: "stopped" }] } : { url: "https://bot.example", repoUrl: "https://github.com/o/r" });
+  const { resources } = await sync(adapter("deplexo"), { token: "dplx_t" });
+  expect(resources).toMatchObject([{ id: "a1", status: "suspended", url: "https://bot.example", repo: "https://github.com/o/r" }]);
+});

@@ -3,6 +3,7 @@ import { account, listing, load, markStale, syncAccount } from "./accounts";
 import { bodyJson, currentSession, error, id, json, requireMutation, type Env } from "./index";
 import { audit, redact, staleSession } from "./security";
 import { cloudflareOperator } from "./operations/cloudflare";
+import { deplexoOperator } from "./operations/deplexo";
 import { client, ProviderError } from "./operations/http";
 import { railwayOperator } from "./operations/railway";
 import { renderOperator } from "./operations/render";
@@ -10,7 +11,7 @@ import type { Operator, Outcome, Ref, Target } from "./operations/types";
 import { vercelOperator } from "./operations/vercel";
 import { ADAPTERS } from "./providers";
 
-const OPERATORS: Record<string, Operator> = { render: renderOperator, railway: railwayOperator, vercel: vercelOperator, cloudflare: cloudflareOperator };
+const OPERATORS: Record<string, Operator> = { render: renderOperator, railway: railwayOperator, vercel: vercelOperator, cloudflare: cloudflareOperator, deplexo: deplexoOperator };
 const BASE = "/api/v1/infrastructure/operations";
 /** How long to wait for a provider to confirm before calling the result unknown. */
 const GIVE_UP = 30 * 60_000, SEND_LIMIT = 2 * 60_000, CHECK_EVERY = 3_000;

@@ -1,11 +1,12 @@
 import { request } from "../infra";
 import { cloudflare } from "./cloudflare";
+import { deplexo } from "./deplexo";
 import { railway } from "./railway";
 import { render } from "./render";
 import type { Adapter, Call, Resource } from "./types";
 import { vercel } from "./vercel";
 
-export const ADAPTERS: Adapter[] = [render, railway, vercel, cloudflare];
+export const ADAPTERS: Adapter[] = [render, railway, vercel, cloudflare, deplexo];
 /** Workers allow 50 outgoing requests per invocation on the free plan. */
 const MAX_CALLS = 45;
 /** How long a resource that disappeared stays listed. */

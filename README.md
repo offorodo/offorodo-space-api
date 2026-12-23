@@ -103,3 +103,7 @@ destructive operations need a sign-in from the last 12 hours. Refused requests a
 To change `SECRETS_KEY`: set the old value as `SECRETS_KEY_PREVIOUS`, set the new `SECRETS_KEY`, call
 `POST /api/v1/infrastructure/rotate-key`, then delete `SECRETS_KEY_PREVIOUS`. Revoking a key here only forgets it; also
 revoke it at the provider.
+
+### Deplexo
+
+Connect with an API key from deplexo.com/api-keys: `app:read` to list apps, plus `app:start`, `app:stop` and `app:restart` to control them. CPU and RAM readings are not collected.

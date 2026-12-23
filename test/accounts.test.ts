@@ -41,7 +41,7 @@ it("requires the owner and a CSRF token", async () => {
 it("starts disconnected, with no accounts and four providers", async () => {
   const { data } = await call("");
   expect(data.accounts).toEqual([]);
-  expect(data.providers.map((p: any) => p.id)).toEqual(["render", "railway", "vercel", "cloudflare"]);
+  expect(data.providers.map((p: any) => p.id)).toEqual(["render", "railway", "vercel", "cloudflare", "deplexo"]);
 });
 
 it("keeps several accounts per provider and never returns a key", async () => {
