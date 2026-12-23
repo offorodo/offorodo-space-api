@@ -34,7 +34,6 @@ const short = (v: unknown) => typeof v === "string" && /^[\w:.\/-]{1,120}$/.test
 /** Owner only, rate limited, CSRF checked, and every refused change is logged. */
 export async function guard(request: Request, env: Env, url: URL, next: (r: Request) => Promise<Response | null>): Promise<Response | null> {
   const change = request.method !== "GET";
-  const body = change ? await bodyJson(request.clone() as Request) : null;
   const session = await currentSession(request, env);
   const refuse = async (response: Response) => {
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
@@ -43,7 +42,6 @@ export async function guard(request: Request, env: Env, url: URL, next: (r: Requ
       const code = await response.clone().json().then((b: any) => b?.error?.code, () => undefined);
       await audit(env, session?.user_id ?? null, "infrastructure.request_denied", "infra_request", null, {
         method: request.method, path: url.pathname.slice(0, 120), status: response.status, code,
-        account: short(body?.account), resource: short(body?.resource), requested: short(body?.action),
       });
     }
     return response;
