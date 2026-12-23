@@ -62,7 +62,7 @@ const recheck = async (id: string) => { db.exec("UPDATE infra_operations SET che
 
 it("lists the target and only the actions that fit the current state", async () => {
   const fake = render();
-  const account = await connect();
+  const account = await connect("Main", "tok-main");
   const { data } = await call(`accounts/${account}/actions?resource=srv1`);
   expect(data.target).toMatchObject({ provider: "render", account: "Main", service: "api" });
   expect(data.actions.map((a: any) => a.id)).toEqual(["suspend", "restart", "deploy", "deploy.clean", "redeploy"]);
