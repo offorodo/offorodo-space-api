@@ -27,7 +27,7 @@ beforeEach(async () => {
 async function call(path: string, body?: unknown, csrf = "csrf") {
   const res = await worker.fetch(new Request(`https://api.example/api/v1/infrastructure/${path}`, {
     method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
-    headers: { Origin: origin, "X-CSRF-Token": csrf, Cookie: "__Host-os_session=u1" },
+    headers: { "Content-Type": "application/json", Origin: origin, "X-CSRF-Token": csrf, Cookie: "__Host-os_session=u1" },
   }), env);
   return { status: res.status, ...(await res.json() as any) };
 }
@@ -49,8 +49,9 @@ function render(post: () => Response | Promise<Response> = () => new Response(nu
 }
 
 async function connect(label = "Main", token = "tok-main") {
-  const { data } = await call("accounts", { provider: "render", label, values: { token } });
-  const account = data.accounts.find((a: any) => a.label === label).id;
+  const response = await call("accounts", { provider: "render", label, values: { token } });
+  expect(response.status, `connect account failed: ${JSON.stringify(response)}`).toBe(201);
+  const account = response.data.accounts.find((a: any) => a.label === label).id;
   await call(`accounts/${account}/inventory`);
   return account as string;
 }
@@ -61,7 +62,7 @@ const recheck = async (id: string) => { db.exec("UPDATE infra_operations SET che
 
 it("lists the target and only the actions that fit the current state", async () => {
   const fake = render();
-  const account = await connect();
+  const account = await connect("Main", "tok-main");
   const { data } = await call(`accounts/${account}/actions?resource=srv1`);
   expect(data.target).toMatchObject({ provider: "render", account: "Main", service: "api" });
   expect(data.actions.map((a: any) => a.id)).toEqual(["suspend", "restart", "deploy", "deploy.clean", "redeploy"]);
