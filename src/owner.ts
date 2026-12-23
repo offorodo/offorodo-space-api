@@ -104,7 +104,7 @@ async function clearTrash(env: Env, session: Session) {
     env.DB.prepare("DELETE FROM collections WHERE user_id=? AND deleted_at IS NOT NULL").bind(session.user_id),
     env.DB.prepare("DELETE FROM files WHERE id IN (SELECT f.id FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md')").bind(session.user_id),
   ]);
-  await recordActivity(env, session.user_id, "trash.cleared", "trash", null, { count, bytes });
+  await recordActivity(env, session.user_id, "trash.cleared", "trash", null);
   return json({ data: { count, bytes } });
 }
 
