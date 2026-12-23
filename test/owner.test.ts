@@ -11,7 +11,11 @@ const migrations = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
 
 /** Just enough of D1 over node:sqlite to run the real SQL. */
 function d1(db: DatabaseSync) {
-  return { prepare(sql: string) {
+  return { async batch(statements: { run(): Promise<unknown> }[]) {
+    db.exec("BEGIN");
+    try { const out = []; for (const s of statements) out.push(await s.run()); db.exec("COMMIT"); return out; }
+    catch (e) { db.exec("ROLLBACK"); throw e; }
+  }, prepare(sql: string) {
     let values: any[] = [];
     const statement = {
       bind(...next: any[]) { values = next; return statement; },
@@ -126,5 +130,28 @@ describe("owner tools", () => {
     expect((await call("GET", "/api/v1/auth/sessions")).status).toBe(401);
     expect(await login(PASSWORD)).toBe(401);
     expect(await login("a much longer password")).toBe(200);
+  });
+});
+
+describe("emptying the trash", () => {
+  it("deletes only trashed items, their collection links and note history", async () => {
+    const gone = (await project("Gone", "private")).data.id;
+    const kept = (await project("Kept", "private")).data.id;
+    const col = (await call("POST", "/api/v1/collections", { title: "Mix" })).data.id;
+    for (const item_id of [gone, kept]) expect((await call("POST", `/api/v1/collections/${col}/items`, { item_type: "project", item_id })).status).toBe(201);
+    expect((await call("DELETE", `/api/v1/projects/${gone}`)).status).toBe(204);
+    const result = await call("DELETE", "/api/v1/trash");
+    expect(result.status).toBe(200);
+    expect(result.data.count).toBe(1);
+    expect(result.data.bytes).toBeGreaterThan(0);
+    expect((await call("GET", "/api/v1/trash")).data).toEqual([]);
+    expect(db.prepare("SELECT item_id FROM collection_items").all().map((r: any) => r.item_id)).toEqual([kept]);
+    expect(db.prepare("SELECT id FROM projects WHERE id IN (?,?)").all(gone, kept).map((r: any) => r.id)).toEqual([kept]);
+  });
+
+  it("requires a signed-in request with a CSRF token", async () => {
+    expect((await call("DELETE", "/api/v1/trash", undefined, false)).status).toBe(401);
+    csrf = "wrong";
+    expect((await call("DELETE", "/api/v1/trash")).status).toBe(403);
   });
 });

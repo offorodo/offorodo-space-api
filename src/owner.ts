@@ -93,12 +93,19 @@ async function clearTrash(env: Env, session: Session) {
       (SELECT COALESCE(SUM(length(title)+length(description)+length(url)+length(coalesce(repository_url,''))+length(coalesce(preview_url,''))+length(category)+length(tags_json)),0) FROM projects WHERE user_id=? AND deleted_at IS NOT NULL) +
       (SELECT COALESCE(SUM(length(title)+length(url)+length(coalesce(description,''))+length(tags_json)),0) FROM bookmarks WHERE user_id=? AND deleted_at IS NOT NULL) +
       (SELECT COALESCE(SUM(length(title)+length(description)),0) FROM collections WHERE user_id=? AND deleted_at IS NOT NULL) +
-      (SELECT COALESCE(SUM(f.size_bytes),0) FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md') AS bytes
-  `).bind(session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id).first<{count:number;bytes:number}>();
+      (SELECT COALESCE(SUM(f.size_bytes),0) FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md') +
+      (SELECT COALESCE(SUM(h.size_bytes),0) FROM file_versions h JOIN files f ON f.id=h.file_id JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md') AS bytes
+  `).bind(session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id,session.user_id).first<{count:number;bytes:number}>();
   const count = summary?.count ?? 0;
   const bytes = summary?.bytes ?? 0;
   if (!count) return json({ data: { count: 0, bytes: 0 } });
   await env.DB.batch([
+    // collection_items has no foreign key to its items, so remove the links first.
+    env.DB.prepare(`DELETE FROM collection_items WHERE
+      (item_type='project' AND item_id IN (SELECT id FROM projects WHERE user_id=? AND deleted_at IS NOT NULL))
+      OR (item_type='bookmark' AND item_id IN (SELECT id FROM bookmarks WHERE user_id=? AND deleted_at IS NOT NULL))
+      OR (item_type='note' AND item_id IN (SELECT f.id FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NOT NULL AND f.kind='file' AND lower(f.name) LIKE '%.md'))`)
+      .bind(session.user_id, session.user_id, session.user_id),
     env.DB.prepare("DELETE FROM projects WHERE user_id=? AND deleted_at IS NOT NULL").bind(session.user_id),
     env.DB.prepare("DELETE FROM bookmarks WHERE user_id=? AND deleted_at IS NOT NULL").bind(session.user_id),
     env.DB.prepare("DELETE FROM collections WHERE user_id=? AND deleted_at IS NOT NULL").bind(session.user_id),

@@ -1,5 +1,5 @@
 /** One gate in front of every infrastructure route, plus the helpers it shares. */
-import { currentSession, error, id, json, requireMutation, sha256, type Env } from "./index";
+import { bodyJson, currentSession, error, id, json, requireMutation, sha256, type Env } from "./index";
 import { seal, unseal } from "./credentials";
 
 const FRESH_MS = 12 * 3600_000;
@@ -29,17 +29,23 @@ export const redact = (message: string, values: Record<string, string> | null | 
 export const staleSession = (createdAt: string) => Date.now() - Date.parse(createdAt) > FRESH_MS
   ? error("reauth_required", "For your security, sign out and sign in again before doing this.", 403) : null;
 
+const short = (v: unknown) => typeof v === "string" && /^[\w:.\/-]{1,120}$/.test(v) ? v : undefined;
+
 /** Owner only, rate limited, CSRF checked, and every refused change is logged. */
 export async function guard(request: Request, env: Env, url: URL, next: (r: Request) => Promise<Response | null>): Promise<Response | null> {
   const change = request.method !== "GET";
+  // Unread copy of the body, parsed only if the change is refused.
+  const copy = change ? request.clone() as Request : null;
   const session = await currentSession(request, env);
   const refuse = async (response: Response) => {
     const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
     // Capped, so a flood of bad requests can't fill the database.
     if ((change || response.status === 403) && await hit(env, `denied:${session?.user_id ?? ip}`, 60_000) <= 20) {
       const code = await response.clone().json().then((b: any) => b?.error?.code, () => undefined);
+      const body = copy ? await bodyJson(copy) : null;
       await audit(env, session?.user_id ?? null, "infrastructure.request_denied", "infra_request", null, {
         method: request.method, path: url.pathname.slice(0, 120), status: response.status, code,
+        account: short(body?.account), resource: short(body?.resource), requested: short(body?.action),
       });
     }
     return response;
