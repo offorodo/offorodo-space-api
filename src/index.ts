@@ -8,6 +8,7 @@ export interface Env {
   CF_API_TOKEN?: string; CF_ACCOUNT_ID?: string; CF_SCRIPT_NAME?: string; CF_PLAN?: string;
   RENDER_API_KEY?: string; RENDER_SERVICE_ID?: string;
   INFRA_LIMITS?: string;
+  SECRETS_KEY?: string;
 }
 
 const API_VERSION = "v1";

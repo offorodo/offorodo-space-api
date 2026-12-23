@@ -122,6 +122,9 @@ async function vercel(env: Env, hours: number): Promise<Provider> {
   return out;
 }
 
+/** Drop cached answers after a key changes. */
+export const forgetUsage = () => cache.clear();
+
 export async function infrastructure(env: Env, range: Range, refresh: boolean) {
   const sources = [
     ["vercel", "Vercel", vercel, env.VERCEL_TOKEN, "VERCEL_TOKEN"],
@@ -130,7 +133,7 @@ export async function infrastructure(env: Env, range: Range, refresh: boolean) {
   ] as const;
   const extra = limits(env);
   const providers = await Promise.all(sources.map(async ([id, name, load, configured, secrets]) => {
-    if (!configured) return blank(id, name, `Not connected. Set ${secrets} on the API Worker.`);
+    if (!configured) return blank(id, name, `Not connected. Add ${secrets} under Connections.`);
     const key = `${id}:${range}`, hit = cache.get(key);
     if (hit && Date.now() - hit.at < (refresh ? MIN_REFRESH : TTL)) return hit.data;
     let data: Provider;
