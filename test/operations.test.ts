@@ -27,7 +27,7 @@ beforeEach(async () => {
 async function call(path: string, body?: unknown, csrf = "csrf") {
   const res = await worker.fetch(new Request(`https://api.example/api/v1/infrastructure/${path}`, {
     method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
-    headers: { Origin: origin, "X-CSRF-Token": csrf, Cookie: "__Host-os_session=u1" },
+    headers: { "Content-Type": "application/json", Origin: origin, "X-CSRF-Token": csrf, Cookie: "__Host-os_session=u1" },
   }), env);
   return { status: res.status, ...(await res.json() as any) };
 }
