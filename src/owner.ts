@@ -204,7 +204,8 @@ async function routes(request: Request, env: Env, url: URL): Promise<Response | 
     return json({ data: await overview(env, session.user_id) });
   }
 
-  const isPassword = path === "/api/v1/auth/password" && request.method === "POST";\n  const isClearTrash = path === "/api/v1/trash" && request.method === "DELETE";
+  const isPassword = path === "/api/v1/auth/password" && request.method === "POST";
+  const isClearTrash = path === "/api/v1/trash" && request.method === "DELETE";
   const isRevoke = sessionMatch && request.method === "DELETE";
   const isRestore = restoreMatch && request.method === "POST";
   if (!isPassword && !isRevoke && !isRestore && !isClearTrash) return null;
@@ -212,7 +213,8 @@ async function routes(request: Request, env: Env, url: URL): Promise<Response | 
   const checked = await requireMutation(request, env);
   if (checked.response) return checked.response;
   const session = checked.session;
-  if (isPassword) return changePassword(request, env, session);\n  if (isClearTrash) return clearTrash(env, session);
+  if (isPassword) return changePassword(request, env, session);
+  if (isClearTrash) return clearTrash(env, session);
   if (isRestore) return restore(env, session, restoreMatch[1], restoreMatch[2]);
   const target = sessionMatch![1];
   if (target === session.id) return error("validation_failed", "Use Sign out to end this session.", 422);
