@@ -14,15 +14,23 @@ async function key(env: Env) {
 // Binds each ciphertext to its owner and name, so rows cannot be swapped.
 const params = (userId: string, name: string, iv: Uint8Array) => ({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(`${userId}:${name}`) });
 
+export async function seal(env: Env, userId: string, name: string, value: string) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt(params(userId, name, iv), await key(env), new TextEncoder().encode(value));
+  return { iv: text(iv), ciphertext: text(sealed) };
+}
+export async function unseal(env: Env, userId: string, name: string, iv: string, ciphertext: string) {
+  return new TextDecoder().decode(await crypto.subtle.decrypt(params(userId, name, bytes(iv)), await key(env), bytes(ciphertext)));
+}
+
 export async function saveCredential(env: Env, userId: string, name: Name, value: string) {
   if (!value) {
     await env.DB.prepare("DELETE FROM provider_credentials WHERE user_id=? AND name=?").bind(userId, name).run();
     return;
   }
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = await crypto.subtle.encrypt(params(userId, name, iv), await key(env), new TextEncoder().encode(value));
+  const { iv, ciphertext } = await seal(env, userId, name, value);
   await env.DB.prepare("INSERT INTO provider_credentials (user_id,name,iv,ciphertext,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET iv=excluded.iv, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at")
-    .bind(userId, name, text(iv), text(sealed), new Date().toISOString()).run();
+    .bind(userId, name, iv, ciphertext, new Date().toISOString()).run();
 }
 
 /** Worker env with dashboard-saved keys layered on top. */
@@ -32,7 +40,7 @@ export async function withCredentials(env: Env, userId: string): Promise<Env> {
   const rows = (await env.DB.prepare("SELECT name,iv,ciphertext FROM provider_credentials WHERE user_id=?").bind(userId).all<{ name: Name; iv: string; ciphertext: string }>()).results;
   for (const row of rows) {
     try {
-      merged[row.name] = new TextDecoder().decode(await crypto.subtle.decrypt(params(userId, row.name, bytes(row.iv)), await key(env), bytes(row.ciphertext)));
+      merged[row.name] = await unseal(env, userId, row.name, row.iv, row.ciphertext);
     } catch { /* SECRETS_KEY changed: the key has to be entered again */ }
   }
   return merged;

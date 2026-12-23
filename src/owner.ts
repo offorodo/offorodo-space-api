@@ -1,6 +1,7 @@
 /** Owner-only account, activity, trash, search and overview routes. */
 import { infrastructure, forgetUsage } from "./infra";
 import { NAMES, credentialStatus, saveCredential, withCredentials, type Name } from "./credentials";
+import { accountRoutes } from "./accounts";
 import { bodyJson, currentSession, error, id, json, passwordHash, requireMutation, sha256, toB64, verifyPassword, type Env } from "./index";
 
 type Session = NonNullable<Awaited<ReturnType<typeof currentSession>>>;
@@ -115,6 +116,7 @@ async function overview(env: Env, userId: string) {
 /** Returns null when the path is not one of these routes. */
 export async function ownerRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
+  if (path.startsWith("/api/v1/infrastructure/accounts")) return accountRoutes(request, env, url);
   const sessionMatch = path.match(/^\/api\/v1\/auth\/sessions\/([^/]+)$/);
   const restoreMatch = path.match(/^\/api\/v1\/trash\/([^/]+)\/([^/]+)\/restore$/);
   const reads = ["/api/v1/auth/sessions", "/api/v1/activity", "/api/v1/trash", "/api/v1/search", "/api/v1/overview", "/api/v1/infrastructure", "/api/v1/infrastructure/credentials"];

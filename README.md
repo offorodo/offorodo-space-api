@@ -64,3 +64,11 @@ Signed-in only: `GET /api/v1/overview`, `GET /api/v1/search?q=`, `GET /api/v1/ac
 
 Migration `0008_private_projects.sql` keeps Papyra and TeleFLAC private. Apply it after creating the owner;
 on a database with no owner yet it inserts nothing.
+
+## Infrastructure Control Center
+
+Owner-only routes under `/api/v1/infrastructure/accounts` (GET, POST, PATCH `/:id`, DELETE `/:id`, GET `/:id/inventory`). Writes need the usual origin and CSRF checks. Keys are AES-GCM sealed with `SECRETS_KEY` and never returned.
+
+To deploy: `npx wrangler d1 migrations apply offorodo-space-db --remote` (adds `0010_infra_accounts.sql`), then `npx wrangler deploy`. Deploy the Worker before the frontend.
+
+To add a provider, write an `Adapter` in `src/providers/` and list it in `src/providers/index.ts`.

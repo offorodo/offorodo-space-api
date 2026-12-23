@@ -15,7 +15,7 @@ const metric = (key: string, label: string, unit: string, value: number | null, 
   ({ key, label, unit, value, limit: null, state: value === null ? "unavailable" : "live", series: [], ...more });
 const sum = (points: Point[]) => points.reduce((t, p) => t + p[1], 0);
 
-async function request(url: string, token: string, init: RequestInit = {}) {
+export async function request(url: string, token: string, init: RequestInit = {}) {
   const res = await fetch(url, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, signal: AbortSignal.timeout(6000) });
   if (res.status === 429) throw new Error("Rate limited by the provider.");
   if (res.status === 401 || res.status === 403) throw new Error("The provider rejected the token or plan.");
