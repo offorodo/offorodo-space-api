@@ -2,14 +2,13 @@
 import { seal, unseal, withCredentials } from "./credentials";
 import { bodyJson, currentSession, error, id, json, requireMutation, type Env } from "./index";
 import { recordActivity } from "./owner";
-import { ADAPTERS, sync } from "./providers";
+import { ADAPTERS, caller, sync } from "./providers";
 import type { Adapter, Resource } from "./providers/types";
 
 const BASE = "/api/v1/infrastructure/accounts";
 const MAX_ACCOUNTS = 30, TTL = 5 * 60_000, MIN_REFRESH = 30_000;
 type Row = { id: string; provider: string; label: string; iv: string; ciphertext: string; updated_at: string };
 type Snapshot = { state: "connected" | "unavailable"; fetched_at: string | null; message: string | null; resources: Resource[]; warnings: string[] };
-const cache = new Map<string, { at: number; data: Snapshot }>();
 
 const rows = async (env: Env, userId: string) =>
   (await env.DB.prepare("SELECT id,provider,label,iv,ciphertext,updated_at FROM infra_accounts WHERE user_id=? ORDER BY provider,label").bind(userId).all<Row>()).results;
@@ -60,41 +59,112 @@ function clean(adapter: Adapter, input: unknown): Record<string, string> | null 
   return out;
 }
 
-async function inventory(env: Env, userId: string, accountId: string, refresh: boolean): Promise<Response> {
-  let provider: string, values: Record<string, string> | null, version: string;
+type Saved = { key_version: string; state: Snapshot["state"]; message: string | null; fetched_at: string | null; attempted_at: string; resources: string; warnings: string };
+type Opened = { provider: string; values: Record<string, string> | null; version: string };
+/** D1 rejects rows near 2 MB. */
+const MAX_STORED = 1_800_000;
+
+const hash = async (value: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))));
+
+async function account(env: Env, userId: string, accountId: string): Promise<Opened | null> {
   if (accountId.startsWith("usage_")) {
     const found = (await existing(env, userId)).find((a) => a.id === accountId);
-    if (!found) return error("not_found", "Account not found.", 404);
-    ({ provider, values } = found);
-    version = JSON.stringify(values);
-  } else {
-    const row = await env.DB.prepare("SELECT id,provider,label,iv,ciphertext,updated_at FROM infra_accounts WHERE id=? AND user_id=?").bind(accountId, userId).first<Row>();
-    if (!row) return error("not_found", "Account not found.", 404);
-    provider = row.provider; values = await open(env, userId, row); version = row.ciphertext;
+    return found ? { provider: found.provider, values: found.values, version: await hash(JSON.stringify(found.values)) } : null;
   }
-  const adapter = ADAPTERS.find((a) => a.id === provider);
-  const failed = (message: string): Snapshot => ({ state: "unavailable", fetched_at: null, message, resources: [], warnings: [] });
-  if (!adapter) return json({ data: failed("This provider is no longer supported.") });
-  if (!values) return json({ data: failed("The saved key can't be read. Enter it again.") });
-  // The key version keeps other Worker instances from serving data for a replaced key.
-  const key = `${userId}:${accountId}:${version}`, hit = cache.get(key);
-  if (hit && Date.now() - hit.at < (refresh ? MIN_REFRESH : TTL)) return json({ data: hit.data });
+  const row = await env.DB.prepare("SELECT id,provider,label,iv,ciphertext,updated_at FROM infra_accounts WHERE id=? AND user_id=?").bind(accountId, userId).first<Row>();
+  return row ? { provider: row.provider, values: await open(env, userId, row), version: await hash(row.ciphertext) } : null;
+}
+
+/** The saved inventory, ignored if it was read with a different key. */
+async function load(env: Env, userId: string, accountId: string, version: string): Promise<{ data: Snapshot; attempted: number } | null> {
+  const row = await env.DB.prepare("SELECT key_version,state,message,fetched_at,attempted_at,resources,warnings FROM infra_snapshots WHERE user_id=? AND account_id=?").bind(userId, accountId).first<Saved>();
+  if (!row || row.key_version !== version) return null;
+  return {
+    attempted: Date.parse(row.attempted_at),
+    data: { state: row.state, message: row.message, fetched_at: row.fetched_at, resources: JSON.parse(row.resources), warnings: JSON.parse(row.warnings) },
+  };
+}
+
+async function store(env: Env, userId: string, accountId: string, version: string, data: Snapshot, attempted: number) {
+  let resources = JSON.stringify(data.resources);
+  if (resources.length > MAX_STORED) {
+    resources = JSON.stringify(data.resources.map(({ deployments: _, ...r }) => r));
+    while (resources.length > MAX_STORED) {
+      data.resources = data.resources.slice(0, Math.floor(data.resources.length * 0.8));
+      resources = JSON.stringify(data.resources);
+      data.warnings = [...new Set([...data.warnings, "This inventory is too large to store in full."])];
+    }
+  }
+  await env.DB.prepare("INSERT INTO infra_snapshots (user_id,account_id,key_version,state,message,fetched_at,attempted_at,resources,warnings) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,account_id) DO UPDATE SET key_version=excluded.key_version, state=excluded.state, message=excluded.message, fetched_at=excluded.fetched_at, attempted_at=excluded.attempted_at, resources=excluded.resources, warnings=excluded.warnings")
+    .bind(userId, accountId, version, data.state, data.message, data.fetched_at, new Date(attempted).toISOString(), resources, JSON.stringify(data.warnings)).run();
+}
+
+const failed = (message: string): Snapshot => ({ state: "unavailable", fetched_at: null, message, resources: [], warnings: [] });
+
+export async function syncAccount(env: Env, userId: string, accountId: string, mode: "auto" | "refresh" | "full"): Promise<Snapshot | null> {
+  const found = await account(env, userId, accountId);
+  if (!found) return null;
+  const adapter = ADAPTERS.find((a) => a.id === found.provider);
+  const saved = await load(env, userId, accountId, found.version);
+  if (saved && Date.now() - saved.attempted < (mode === "auto" ? TTL : MIN_REFRESH)) return saved.data;
+  const attempted = Date.now();
   let data: Snapshot;
   try {
-    data = { state: "connected", fetched_at: new Date().toISOString(), message: null, ...await sync(adapter, values) };
+    // Thrown, so the attempt is recorded and the cron moves on to other accounts.
+    if (!adapter) throw new Error("This provider is no longer supported.");
+    if (!found.values) throw new Error("The saved key can't be read. Enter it again.");
+    data = { state: "connected", fetched_at: new Date().toISOString(), message: null, ...await sync(adapter, found.values, saved?.data.resources, mode === "full") };
   } catch (e) {
     const message = (e as Error).message;
-    // Keep the last good answer, with its original time.
-    data = hit?.data.fetched_at ? { ...hit.data, state: "unavailable", message } : failed(message);
+    // Keep the last good answer, with its original time, and mark it old.
+    data = saved?.data.fetched_at
+      ? { ...saved.data, state: "unavailable", message, resources: saved.data.resources.map((r) => r.sync === "missing" ? r : { ...r, sync: "stale" }) }
+      : failed(message);
   }
-  cache.set(key, { at: Date.now(), data });
-  return json({ data });
+  await store(env, userId, accountId, found.version, data, attempted);
+  return data;
+}
+
+/** CPU and memory for one resource already in the inventory. */
+async function metrics(env: Env, userId: string, accountId: string, resourceId: string): Promise<Response> {
+  const found = await account(env, userId, accountId);
+  const saved = found && await load(env, userId, accountId, found.version);
+  const resource = saved?.data.resources.find((r) => r.id === resourceId);
+  if (!found?.values || !saved || !resource) return error("not_found", "Resource not found. Refresh the inventory.", 404);
+  const adapter = ADAPTERS.find((a) => a.id === found.provider);
+  if (!adapter?.metrics || !resource.metricsSupported) return error("validation_failed", "This resource has no CPU or memory readings.", 422);
+  if (!resource.metricsAt || Date.now() - Date.parse(resource.metricsAt) > MIN_REFRESH) {
+    Object.assign(resource, await adapter.metrics(resource, caller(adapter, found.values).call));
+    await store(env, userId, accountId, found.version, saved.data, saved.attempted);
+  }
+  return json({ data: resource });
+}
+
+/** Cron: sync the account that has waited longest. One per run stays inside the request limit. */
+export async function syncStalest(env: Env): Promise<string | null> {
+  const owners = (await env.DB.prepare("SELECT id FROM users WHERE role='owner'").all<{ id: string }>()).results;
+  let next: { userId: string; accountId: string; at: number } | null = null;
+  for (const { id: userId } of owners) {
+    const [{ accounts }, attempts] = await Promise.all([
+      listing(env, userId),
+      env.DB.prepare("SELECT account_id,attempted_at FROM infra_snapshots WHERE user_id=?").bind(userId).all<{ account_id: string; attempted_at: string }>(),
+    ]);
+    const last = new Map(attempts.results.map((r) => [r.account_id, Date.parse(r.attempted_at)]));
+    for (const a of accounts) {
+      const at = last.get(a.id) ?? 0;
+      // A little early, so a run that lands just inside five minutes isn't skipped.
+      if (Date.now() - at >= TTL - 10_000 && (!next || at < next.at)) next = { userId, accountId: a.id, at };
+    }
+  }
+  if (!next) return null;
+  await syncAccount(env, next.userId, next.accountId, "refresh");
+  return next.accountId;
 }
 
 export async function accountRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
-  const match = url.pathname.slice(BASE.length).match(/^(?:\/([A-Za-z0-9_]+)(\/inventory)?)?$/);
+  const match = url.pathname.slice(BASE.length).match(/^(?:\/([A-Za-z0-9_]+)(\/inventory|\/metrics)?)?$/);
   if (!match) return null;
-  const [, accountId, isInventory] = match;
+  const [, accountId, sub] = match;
   const method = request.method;
   let session;
   if (method === "GET") {
@@ -109,13 +179,18 @@ export async function accountRoutes(request: Request, env: Env, url: URL): Promi
   const userId = session.user_id;
 
   if (method === "GET" && !accountId) return json({ data: await listing(env, userId) });
-  if (method === "GET" && isInventory) return inventory(env, userId, accountId, url.searchParams.get("refresh") === "1");
-  if (isInventory) return null;
+  if (method === "GET" && sub === "/inventory") {
+    const mode = url.searchParams.get("full") === "1" ? "full" : url.searchParams.get("refresh") === "1" ? "refresh" : "auto";
+    const data = await syncAccount(env, userId, accountId, mode);
+    return data ? json({ data }) : error("not_found", "Account not found.", 404);
+  }
+  if (method === "GET" && sub === "/metrics") return metrics(env, userId, accountId, url.searchParams.get("resource") ?? "");
+  if (sub) return null;
 
   if (method === "DELETE" && accountId) {
     const result = await env.DB.prepare("DELETE FROM infra_accounts WHERE id=? AND user_id=?").bind(accountId, userId).run();
     if (!result.meta.changes) return error("not_found", "Account not found.", 404);
-    cache.clear();
+    await env.DB.prepare("DELETE FROM infra_snapshots WHERE user_id=? AND account_id=?").bind(userId, accountId).run();
     await recordActivity(env, userId, "infrastructure.account_removed", "infra_account", accountId);
     return json({ data: await listing(env, userId) });
   }
@@ -143,7 +218,6 @@ export async function accountRoutes(request: Request, env: Env, url: URL): Promi
   const now = new Date().toISOString();
   await env.DB.prepare("INSERT INTO infra_accounts (id,user_id,provider,label,iv,ciphertext,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, iv=excluded.iv, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at")
     .bind(target, userId, adapter.id, label, sealed.iv, sealed.ciphertext, now, now).run();
-  cache.clear();
   await recordActivity(env, userId, current ? "infrastructure.account_updated" : "infrastructure.account_added", "infra_account", target);
   return json({ data: await listing(env, userId) }, current ? 200 : 201);
 }

@@ -881,3 +881,16 @@ This section is a snapshot of the API handler, not a deployment claim. The OpenA
 Implementation markers do not prove production deployment or real-D1 integration. Before
 production, run typecheck and focused tests, apply migrations to a disposable D1 database,
 exercise owner bootstrap/login/vault/note flows, and verify the deployed Worker configuration.
+
+## Infrastructure inventory
+
+Owner session required. All provider keys stay on the Worker.
+
+- `GET /api/v1/infrastructure/accounts/{id}/inventory` returns the saved snapshot, re-reading the provider if it is five minutes old or more. `?refresh=1` re-reads if it is 30 seconds old or more. `?full=1` also re-reads every per-resource detail and forgets resources that are gone.
+- `GET /api/v1/infrastructure/accounts/{id}/metrics?resource={resourceId}` returns that resource with current CPU (cores) and memory (bytes). Render only.
+
+A snapshot is `{state, fetched_at, message, warnings, resources}`. Each resource has `sync`: `current`, `stale` (its listing or the account failed) or `missing` (no longer returned; kept for seven days).
+
+A cron trigger runs every minute and syncs at most one account that is five minutes old or more. Apply migration `0011_infra_snapshots.sql` before deploying.
+
+Limits: 45 provider requests per account per sync. Per-resource details that don't fit are read in later syncs, oldest first. Listings are capped (1000 per Render type, 200 Railway projects per workspace, 1000 Vercel projects per team); a cap is reported in `warnings`.

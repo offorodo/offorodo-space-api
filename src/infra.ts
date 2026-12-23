@@ -18,7 +18,8 @@ const sum = (points: Point[]) => points.reduce((t, p) => t + p[1], 0);
 export async function request(url: string, token: string, init: RequestInit = {}) {
   const res = await fetch(url, { ...init, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, signal: AbortSignal.timeout(6000) });
   if (res.status === 429) throw new Error("Rate limited by the provider.");
-  if (res.status === 401 || res.status === 403) throw new Error("The provider rejected the token or plan.");
+  if (res.status === 401) throw new Error("The provider rejected the key (401). Replace it.");
+  if (res.status === 403) throw new Error("The key or plan doesn't permit this (403).");
   if (!res.ok) throw new Error(`The provider returned ${res.status}.`);
   return res;
 }

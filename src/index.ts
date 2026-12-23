@@ -1,3 +1,4 @@
+import { syncStalest } from "./accounts";
 import { ownerRoutes, recordActivity } from "./owner";
 
 export interface Env {
@@ -132,6 +133,9 @@ async function publicConfig(env: Env, config: Record<string, unknown>) {
 }
 
 export default {
+  async scheduled(_event: unknown, env: Env): Promise<void> {
+    await syncStalest(env);
+  },
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin");

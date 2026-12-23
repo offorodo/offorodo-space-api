@@ -51,7 +51,7 @@ it("keeps several accounts per provider and never returns a key", async () => {
   expect(JSON.stringify(data) + JSON.stringify(db.prepare("SELECT * FROM infra_accounts").all())).not.toMatch(/secret-(one|two)/);
   expect((await add("render", "Work", { token: "x" })).status).toBe(409);
   expect((await add("heroku", "Other", { token: "x" })).status).toBe(422);
-  expect((await add("cloudflare", "No ID", { token: "x" })).status).toBe(422);
+  expect((await add("cloudflare", "No token", { accountId: "a" })).status).toBe(422);
   const renamed = await call(`/${data.accounts[1].id}`, { method: "PATCH", body: { label: "Client" } });
   expect(renamed.data.accounts.map((a: any) => a.label)).toEqual(["Client", "Personal"]);
   expect((await call(`/${data.accounts[0].id}`, { method: "DELETE" })).data.accounts).toHaveLength(1);
@@ -68,6 +68,7 @@ it("reads inventory, then reports unavailable when the provider rejects the key"
   const account = data.accounts[0].id;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => url.includes("/deploys") ? Response.json([{ deploy: { status: "build_failed" } }])
     : url.includes("/projects") ? Response.json([{ project: { name: "Shop", environmentIds: ["evm1"] } }])
+    : !url.includes("/services?") ? Response.json([])
     : Response.json([{ service: { id: "srv1", name: "api", type: "web_service", environmentId: "evm1", dashboardUrl: "javascript:alert(1)", serviceDetails: { url: "https://api.example" } } }])));
   const first = await call(`/${account}/inventory`);
   expect(first.data).toMatchObject({ state: "connected", resources: [{ project: "Shop", name: "api", status: "failed", url: "https://api.example", dashboardUrl: null }] });
@@ -75,4 +76,55 @@ it("reads inventory, then reports unavailable when the provider rejects the key"
   vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
   expect((await call(`/${account}/inventory`)).data).toMatchObject({ state: "unavailable", resources: [], fetched_at: null });
   expect((await call("/acc_missing/inventory")).status).toBe(404);
+});
+
+const renderOk = async (url: string) => url.includes("/metrics/") ? Response.json([{ values: [{ timestamp: "2026-01-01T00:00:00Z", value: 1 }] }])
+  : url.includes("/services?") ? Response.json([{ service: { id: "srv1", name: "api", type: "web_service", serviceDetails: {} } }]) : Response.json([]);
+
+it("persists the inventory, keeps it when the provider fails, and drops it with the account", async () => {
+  const account = (await add("render", "Main", { token: "t" })).data.accounts[0].id;
+  vi.stubGlobal("fetch", vi.fn(renderOk));
+  await call(`/${account}/inventory`);
+  expect(db.prepare("SELECT * FROM infra_snapshots").all()).toHaveLength(1);
+  const offline = vi.fn(async () => new Response("", { status: 500 }));
+  vi.stubGlobal("fetch", offline);
+  expect((await call(`/${account}/inventory`)).data.resources).toHaveLength(1);
+  expect(offline).not.toHaveBeenCalled();
+  db.exec("UPDATE infra_snapshots SET attempted_at='2000-01-01T00:00:00Z'");
+  const later = await call(`/${account}/inventory`);
+  expect(later.data).toMatchObject({ state: "unavailable", message: "The provider returned 500.", resources: [{ name: "api", sync: "stale" }] });
+  expect(later.data.fetched_at).toBeTruthy();
+  await call(`/${account}`, { method: "DELETE" });
+  expect(db.prepare("SELECT * FROM infra_snapshots").all()).toHaveLength(0);
+});
+
+it("serves CPU and memory only for the owner's known resources", async () => {
+  const account = (await add("render", "Main", { token: "t" })).data.accounts[0].id;
+  vi.stubGlobal("fetch", vi.fn(renderOk));
+  await call(`/${account}/inventory`);
+  expect((await call(`/${account}/metrics?resource=srv1`)).data).toMatchObject({ cpu: 1, memory: 1 });
+  expect((await call(`/${account}/metrics?resource=other`)).status).toBe(404);
+  expect((await call(`/${account}/metrics?resource=srv1`, { user: "u2" })).status).toBe(403);
+});
+
+it("syncs the stalest account from the cron, and never stores a key in the snapshot", async () => {
+  env.RENDER_API_KEY = "plain-usage-key";
+  vi.stubGlobal("fetch", vi.fn(renderOk));
+  await worker.scheduled({}, env);
+  const rows = db.prepare("SELECT * FROM infra_snapshots").all();
+  expect(rows).toMatchObject([{ account_id: "usage_render", state: "connected" }]);
+  expect(JSON.stringify(rows)).not.toContain("plain-usage-key");
+  vi.mocked(fetch).mockClear();
+  await worker.scheduled({}, env);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not let an unreadable key hold up the cron queue", async () => {
+  await add("render", "Broken", { token: "a" });
+  await add("render", "Working", { token: "b" });
+  db.exec("UPDATE infra_accounts SET ciphertext='AAAA' WHERE label='Broken'");
+  vi.stubGlobal("fetch", vi.fn(renderOk));
+  await worker.scheduled({}, env);
+  await worker.scheduled({}, env);
+  expect(db.prepare("SELECT state FROM infra_snapshots ORDER BY state").all()).toEqual([{ state: "connected" }, { state: "unavailable" }]);
 });

@@ -9,6 +9,8 @@
       "enabled": true
     }
   },
+  // Each run syncs at most one account that is five minutes old or more.
+  "triggers": { "crons": ["* * * * *"] },
   "d1_databases": [
     {
       "binding": "DB",
