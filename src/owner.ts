@@ -1,4 +1,5 @@
 /** Owner-only account, activity, trash, search and overview routes. */
+import { infrastructure } from "./infra";
 import { bodyJson, currentSession, error, id, json, passwordHash, requireMutation, sha256, toB64, verifyPassword, type Env } from "./index";
 
 type Session = NonNullable<Awaited<ReturnType<typeof currentSession>>>;
@@ -115,7 +116,7 @@ export async function ownerRoutes(request: Request, env: Env, url: URL): Promise
   const path = url.pathname;
   const sessionMatch = path.match(/^\/api\/v1\/auth\/sessions\/([^/]+)$/);
   const restoreMatch = path.match(/^\/api\/v1\/trash\/([^/]+)\/([^/]+)\/restore$/);
-  const reads = ["/api/v1/auth/sessions", "/api/v1/activity", "/api/v1/trash", "/api/v1/search", "/api/v1/overview"];
+  const reads = ["/api/v1/auth/sessions", "/api/v1/activity", "/api/v1/trash", "/api/v1/search", "/api/v1/overview", "/api/v1/infrastructure"];
 
   if (request.method === "GET" && reads.includes(path)) {
     const session = await currentSession(request, env);
@@ -130,6 +131,10 @@ export async function ownerRoutes(request: Request, env: Env, url: URL): Promise
     }
     if (path === "/api/v1/trash") return json({ data: await trash(env, session.user_id) });
     if (path === "/api/v1/search") return json({ data: await search(env, session.user_id, url.searchParams.get("q") ?? "") });
+    if (path === "/api/v1/infrastructure") {
+      const range = url.searchParams.get("range");
+      return json({ data: await infrastructure(env, range === "7d" || range === "30d" ? range : "24h", url.searchParams.get("refresh") === "1") });
+    }
     return json({ data: await overview(env, session.user_id) });
   }
 

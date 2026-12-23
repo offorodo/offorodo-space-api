@@ -4,6 +4,10 @@ export interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
   PASSWORD_PEPPER?: string;
+  VERCEL_TOKEN?: string; VERCEL_TEAM_ID?: string; VERCEL_PROJECT_ID?: string;
+  CF_API_TOKEN?: string; CF_ACCOUNT_ID?: string; CF_SCRIPT_NAME?: string; CF_PLAN?: string;
+  RENDER_API_KEY?: string; RENDER_SERVICE_ID?: string;
+  INFRA_LIMITS?: string;
 }
 
 const API_VERSION = "v1";
