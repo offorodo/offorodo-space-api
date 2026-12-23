@@ -1,5 +1,5 @@
 /** One gate in front of every infrastructure route, plus the helpers it shares. */
-import { bodyJson, currentSession, error, id, json, requireMutation, sha256, type Env } from "./index";
+import { currentSession, error, id, json, requireMutation, sha256, type Env } from "./index";
 import { seal, unseal } from "./credentials";
 
 const FRESH_MS = 12 * 3600_000;
@@ -28,8 +28,6 @@ export const redact = (message: string, values: Record<string, string> | null | 
 /** Changing keys or destroying things needs a recent sign-in, so an old stolen cookie isn't enough. */
 export const staleSession = (createdAt: string) => Date.now() - Date.parse(createdAt) > FRESH_MS
   ? error("reauth_required", "For your security, sign out and sign in again before doing this.", 403) : null;
-
-const short = (v: unknown) => typeof v === "string" && /^[\w:.\/-]{1,120}$/.test(v) ? v : undefined;
 
 /** Owner only, rate limited, CSRF checked, and every refused change is logged. */
 export async function guard(request: Request, env: Env, url: URL, next: (r: Request) => Promise<Response | null>): Promise<Response | null> {
