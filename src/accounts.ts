@@ -1,7 +1,7 @@
 /** Owner-only provider accounts and their live inventory. Keys are write-only and nothing is made up. */
 import { seal, unseal, withCredentials } from "./credentials";
 import { bodyJson, currentSession, error, id, json, requireMutation, type Env } from "./index";
-import { recordActivity } from "./owner";
+import { audit, redact } from "./security";
 import { ADAPTERS, caller, sync } from "./providers";
 import type { Adapter, Resource } from "./providers/types";
 
@@ -130,6 +130,8 @@ export async function syncAccount(env: Env, userId: string, accountId: string, m
       ? { ...saved.data, state: "unavailable", message, resources: saved.data.resources.map((r) => r.sync === "missing" ? r : { ...r, sync: "stale" }) }
       : failed(message);
   }
+  data.message = data.message && redact(data.message, found.values);
+  data.warnings = data.warnings.map((w) => redact(w, found.values));
   await store(env, userId, accountId, found.version, data, attempted);
   return data;
 }
@@ -197,16 +199,17 @@ export async function accountRoutes(request: Request, env: Env, url: URL): Promi
   if (sub) return null;
 
   if (method === "DELETE" && accountId) {
+    const gone = await env.DB.prepare("SELECT provider,label FROM infra_accounts WHERE id=? AND user_id=?").bind(accountId, userId).first<{ provider: string; label: string }>();
     const result = await env.DB.prepare("DELETE FROM infra_accounts WHERE id=? AND user_id=?").bind(accountId, userId).run();
     if (!result.meta.changes) return error("not_found", "Account not found.", 404);
     await env.DB.prepare("DELETE FROM infra_snapshots WHERE user_id=? AND account_id=?").bind(userId, accountId).run();
-    await recordActivity(env, userId, "infrastructure.account_removed", "infra_account", accountId);
+    await audit(env, userId, "infrastructure.account_removed", "infra_account", accountId, { provider: gone?.provider, account: gone?.label });
     return json({ data: await listing(env, userId) });
   }
 
   // POST creates; PATCH renames and, when values are sent, replaces the keys.
   if (!((method === "POST" && !accountId) || (method === "PATCH" && accountId))) return null;
-  if (!env.SECRETS_KEY) return error("not_configured", "Set SECRETS_KEY on the API Worker first.", 503);
+  if ((env.SECRETS_KEY?.length ?? 0) < 32) return error("not_configured", "Set SECRETS_KEY (32 characters or more) on the API Worker first.", 503);
   const body = await bodyJson(request);
   const label = typeof body?.label === "string" ? body.label.trim() : "";
   if (!label || label.length > 60) return error("validation_failed", "Enter a name of up to 60 characters.", 422);
@@ -227,6 +230,6 @@ export async function accountRoutes(request: Request, env: Env, url: URL): Promi
   const now = new Date().toISOString();
   await env.DB.prepare("INSERT INTO infra_accounts (id,user_id,provider,label,iv,ciphertext,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, iv=excluded.iv, ciphertext=excluded.ciphertext, updated_at=excluded.updated_at")
     .bind(target, userId, adapter.id, label, sealed.iv, sealed.ciphertext, now, now).run();
-  await recordActivity(env, userId, current ? "infrastructure.account_updated" : "infrastructure.account_added", "infra_account", target);
+  await audit(env, userId, current ? "infrastructure.account_updated" : "infrastructure.account_added", "infra_account", target, { provider: adapter.id, account: label, keys_replaced: replacing });
   return json({ data: await listing(env, userId) }, current ? 200 : 201);
 }

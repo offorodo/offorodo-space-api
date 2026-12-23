@@ -7,8 +7,8 @@ export type Name = (typeof NAMES)[number];
 const bytes = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const text = (data: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(data)));
 
-async function key(env: Env) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.SECRETS_KEY));
+async function key(secret: string | undefined) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
   return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 // Binds each ciphertext to its owner and name, so rows cannot be swapped.
@@ -16,11 +16,13 @@ const params = (userId: string, name: string, iv: Uint8Array) => ({ name: "AES-G
 
 export async function seal(env: Env, userId: string, name: string, value: string) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = await crypto.subtle.encrypt(params(userId, name, iv), await key(env), new TextEncoder().encode(value));
+  const sealed = await crypto.subtle.encrypt(params(userId, name, iv), await key(env.SECRETS_KEY), new TextEncoder().encode(value));
   return { iv: text(iv), ciphertext: text(sealed) };
 }
 export async function unseal(env: Env, userId: string, name: string, iv: string, ciphertext: string) {
-  return new TextDecoder().decode(await crypto.subtle.decrypt(params(userId, name, bytes(iv)), await key(env), bytes(ciphertext)));
+  const open = async (secret?: string) => new TextDecoder().decode(await crypto.subtle.decrypt(params(userId, name, bytes(iv)), await key(secret), bytes(ciphertext)));
+  try { return await open(env.SECRETS_KEY); }
+  catch (e) { if (!env.SECRETS_KEY_PREVIOUS) throw e; return open(env.SECRETS_KEY_PREVIOUS); }
 }
 
 export async function saveCredential(env: Env, userId: string, name: Name, value: string) {

@@ -1,7 +1,7 @@
 /** Owner-only provider operations: offered, confirmed, locked, verified and logged. */
 import { account, listing, load, markStale, syncAccount } from "./accounts";
 import { bodyJson, currentSession, error, id, json, requireMutation, type Env } from "./index";
-import { recordActivity } from "./owner";
+import { audit, redact, staleSession } from "./security";
 import { cloudflareOperator } from "./operations/cloudflare";
 import { client, ProviderError } from "./operations/http";
 import { railwayOperator } from "./operations/railway";
@@ -22,6 +22,8 @@ type Row = {
   state: "sending" | "pending" | "succeeded" | "accepted" | "failed" | "unknown"; message: string; created_at: string; updated_at: string; checked_at: string | null;
 };
 const view = ({ user_id: _, ref: __, params, checked_at: ___, ...r }: Row) => ({ ...r, params: JSON.parse(params) as Record<string, string> });
+const log = (env: Env, row: Row, result: string) => audit(env, row.user_id, `infrastructure.operation_${result}`, "infra_operation", row.id,
+  { provider: row.provider, account: row.account_label, project: row.project, service: row.service, environment: row.environment, operation: row.action, result: row.state });
 const read = (env: Env, userId: string, opId: string) => env.DB.prepare("SELECT * FROM infra_operations WHERE id=? AND user_id=?").bind(opId, userId).first<Row>();
 
 /** The resource as saved for this account, with that account's own key. */
@@ -42,7 +44,7 @@ async function save(env: Env, row: Row, outcome: { state: Row["state"]; message:
   const result = await env.DB.prepare("UPDATE infra_operations SET state=?, message=?, ref=?, updated_at=?, checked_at=? WHERE id=? AND state IN ('sending','pending')")
     .bind(row.state, row.message, row.ref, now, now, row.id).run();
   if (!result.meta.changes || row.state === "sending" || row.state === "pending") return;
-  await recordActivity(env, row.user_id, `infrastructure.operation_${row.state}`, "infra_operation", row.id);
+  await log(env, row, row.state);
   // The next inventory read has to ask the provider again.
   await markStale(env, row.user_id, row.account_id, row.resource_id);
 }
@@ -64,7 +66,7 @@ async function advance(env: Env, row: Row): Promise<Row> {
     catch (e) { outcome = { state: "pending", message: `Couldn't check yet. ${(e as Error).message}` }; }
   }
   if (outcome.state === "pending" && age > GIVE_UP) outcome = { state: "unknown", message: `The provider hasn't confirmed this after 30 minutes. ${UNKNOWN}` };
-  await save(env, row, outcome);
+  await save(env, row, { ...outcome, message: redact(outcome.message, t?.target.values) });
   return row;
 }
 
@@ -75,7 +77,7 @@ export async function advanceOperations(env: Env) {
   return rows.length;
 }
 
-async function start(env: Env, userId: string, body: Record<string, unknown> | null): Promise<Response> {
+async function start(env: Env, userId: string, signedInAt: string, body: Record<string, unknown> | null): Promise<Response> {
   const text = (k: string) => typeof body?.[k] === "string" ? body[k] as string : "";
   const accountId = text("account"), resourceId = text("resource"), actionId = text("action"), key = text("key");
   if (!accountId || !resourceId || !actionId || !/^[\w-]{8,64}$/.test(key)) return error("validation_failed", "The request is incomplete.", 422);
@@ -87,7 +89,7 @@ async function start(env: Env, userId: string, body: Record<string, unknown> | n
   const { resource } = t.target;
   let offered;
   try { offered = await t.operator.capabilities(t.target, t.api); }
-  catch (e) { return error("provider_error", (e as Error).message, 502); }
+  catch (e) { return error("provider_error", redact((e as Error).message, t.target.values), 502); }
   const action = offered.actions.find((a) => a.id === actionId);
   if (!action) return error("unavailable", "The provider doesn't allow that for this resource right now.", 409);
 
@@ -99,6 +101,8 @@ async function start(env: Env, userId: string, body: Record<string, unknown> | n
     if (!valid) return error("validation_failed", `Check "${p.label}".`, 422);
     params[p.name] = value;
   }
+  const stale = action.risk === "destructive" && staleSession(signedInAt);
+  if (stale) return stale;
   // Deleting an environment is confirmed with its own name, everything else destructive with the service's.
   const phrase = actionId === "env.delete" ? resource.environment : resource.name;
   if (action.risk === "destructive" && body?.confirm !== phrase) return error("confirmation_required", `Type ${phrase} to confirm.`, 422);
@@ -124,14 +128,15 @@ async function start(env: Env, userId: string, body: Record<string, unknown> | n
     if (twin) return json({ data: view(twin) });
     return error("conflict", "Another operation is still running on this resource.", 409);
   }
-  await recordActivity(env, userId, "infrastructure.operation_started", "infra_operation", row.id);
+  await log(env, row, "started");
 
   try {
     const sent = await t.operator.run(t.target, t.api, actionId, params);
-    await save(env, row, sent.outcome ?? { state: "pending", message: "The provider accepted the request. Waiting for confirmation." }, sent.ref);
+    const first = sent.outcome ?? { state: "pending" as const, message: "The provider accepted the request. Waiting for confirmation." };
+    await save(env, row, { ...first, message: redact(first.message, t.target.values) }, sent.ref);
   } catch (e) {
     const uncertain = e instanceof ProviderError && e.uncertain;
-    const message = (e as Error).message;
+    const message = redact((e as Error).message, t.target.values);
     await save(env, row, !uncertain ? { state: "failed", message }
       : t.operator.checkable?.(actionId) ? { state: "pending", message: `${message} Checking whether it took effect.` }
       : { state: "unknown", message: `${message} It may or may not have happened. ${UNKNOWN}` });
@@ -156,7 +161,7 @@ export async function operationRoutes(request: Request, env: Env, url: URL): Pro
   if (session.role !== "owner") return error("forbidden", "Only the owner can manage infrastructure.", 403);
   const userId = session.user_id;
 
-  if (method === "POST") return start(env, userId, await bodyJson(request));
+  if (method === "POST") return start(env, userId, session.created_at, await bodyJson(request));
   if (actions) {
     const resourceId = url.searchParams.get("resource") ?? "";
     let t = await target(env, userId, actions[1], resourceId);
@@ -171,7 +176,7 @@ export async function operationRoutes(request: Request, env: Env, url: URL): Pro
         target: { provider: t.provider, account: t.label, workspace: resource.workspace ?? null, project: resource.project, service: resource.name, environment: resource.environment ?? null },
         ...await t.operator.capabilities(t.target, t.api),
       } });
-    } catch (e) { return error("provider_error", (e as Error).message, 502); }
+    } catch (e) { return error("provider_error", redact((e as Error).message, t.target.values), 502); }
   }
   if (match![1]) {
     const row = await read(env, userId, match![1]);

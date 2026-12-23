@@ -1,6 +1,7 @@
 import { syncStalest } from "./accounts";
 import { advanceOperations } from "./operations";
 import { ownerRoutes, recordActivity } from "./owner";
+import { hit } from "./security";
 
 export interface Env {
   DB: D1Database;
@@ -11,6 +12,7 @@ export interface Env {
   RENDER_API_KEY?: string; RENDER_SERVICE_ID?: string;
   INFRA_LIMITS?: string;
   SECRETS_KEY?: string;
+  SECRETS_KEY_PREVIOUS?: string;
 }
 
 const API_VERSION = "v1";
@@ -87,7 +89,10 @@ export async function bodyJson(request: Request): Promise<Record<string, unknown
   const length = Number(request.headers.get("Content-Length") ?? 0);
   if (length > 1_048_576) return null;
   try {
-    const value = await request.json();
+    // The header can be absent or wrong, so measure what actually arrived.
+    const raw = await request.text();
+    if (raw.length > 1_048_576) return null;
+    const value = JSON.parse(raw);
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch { return null; }
 }
@@ -133,7 +138,7 @@ async function publicConfig(env: Env, config: Record<string, unknown>) {
   return result;
 }
 
-export default {
+const app = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
     // Both call providers, and one run only has room for one of them.
     const advanced = await advanceOperations(env).catch(() => 0);
@@ -180,19 +185,24 @@ export default {
         const key = await sha256(`${env.PASSWORD_PEPPER}:${username.toLowerCase()}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`);
         const attempt = await env.DB.prepare("SELECT failures, locked_until FROM login_attempts WHERE key = ?").bind(key).first<{failures:number;locked_until:string|null}>();
         const locked = !!attempt?.locked_until && attempt.locked_until > new Date().toISOString();
-        const valid = locked ? false : await verifyPassword(password, user?.password_hash ?? null, env.PASSWORD_PEPPER);
-        if (locked || !user || !valid) {
-          if (!locked) {
+        const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+        // Per address across all usernames, and per username and address even when sent in parallel.
+        const flooded = await hit(env, `login-ip:${ip}`, 15 * 60_000) > 30 || await hit(env, `login-try:${key}`, 15 * 60_000) > 10;
+        const locked2 = locked || flooded;
+        const valid = locked2 ? false : await verifyPassword(password, user?.password_hash ?? null, env.PASSWORD_PEPPER);
+        if (locked2 || !user || !valid) {
+          if (!locked2) {
             const failures = (attempt?.failures ?? 0) + 1;
             const lockMs = failures >= 5 ? Math.min(60 * 60_000, 60_000 * 2 ** Math.min(failures - 5, 5)) : 0;
             await env.DB.prepare(`INSERT INTO login_attempts (key, failures, window_started_at, locked_until)
               VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET failures = excluded.failures,
               locked_until = excluded.locked_until`).bind(key, failures, new Date().toISOString(), lockMs ? new Date(Date.now() + lockMs).toISOString() : null).run();
           }
-          await env.DB.prepare("INSERT INTO audit_events (id,user_id,action,metadata_json) VALUES (?,NULL,?,?)").bind(id("evt"), "auth.login_failed", JSON.stringify({ username_hash: await sha256(username.toLowerCase()), ip_hash: await sha256(`${env.PASSWORD_PEPPER}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`), reason: locked ? "rate_limited" : "invalid_credentials" })).run();
-          response = error(locked ? "rate_limited" : "invalid_credentials", locked ? "Too many attempts. Try again later." : "Invalid username or password.", locked ? 429 : 401, locked ? { "retry-after": "60" } : {});
+          await env.DB.prepare("INSERT INTO audit_events (id,user_id,action,metadata_json) VALUES (?,NULL,?,?)").bind(id("evt"), "auth.login_failed", JSON.stringify({ username_hash: await sha256(username.toLowerCase()), ip_hash: await sha256(`${env.PASSWORD_PEPPER}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`), reason: locked2 ? "rate_limited" : "invalid_credentials" })).run();
+          response = error(locked2 ? "rate_limited" : "invalid_credentials", locked2 ? "Too many attempts. Try again later." : "Invalid username or password.", locked2 ? 429 : 401, locked2 ? { "retry-after": "60" } : {});
         } else {
           await env.DB.prepare("DELETE FROM login_attempts WHERE key = ?").bind(key).run();
+          await env.DB.prepare("DELETE FROM login_attempts WHERE key = ?").bind(await sha256(`login-try:${key}`)).run();
           const token = randomToken();
           const csrf = randomToken();
           const sessionId = id("ses");
@@ -622,5 +632,18 @@ export default {
     cors.forEach((value, key) => headers.set(key, value));
     headers.set("x-api-version", "1");
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  },
+};
+
+export default {
+  scheduled: app.scheduled,
+  async fetch(request: Request, env: Env): Promise<Response> {
+    try { return await app.fetch(request, env); }
+    catch {
+      // Internal errors can carry SQL or provider detail, so none of it leaves.
+      const origin = request.headers.get("Origin");
+      return error("internal_error", "Something went wrong. Try again.", 500, origin && allowedOrigins(env).includes(origin)
+        ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {});
+    }
   },
 };

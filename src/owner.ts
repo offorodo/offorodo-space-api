@@ -3,6 +3,7 @@ import { infrastructure, forgetUsage } from "./infra";
 import { NAMES, credentialStatus, saveCredential, withCredentials, type Name } from "./credentials";
 import { accountRoutes } from "./accounts";
 import { operationRoutes } from "./operations";
+import { auditTrail, guard, hit, rotateKey } from "./security";
 import { bodyJson, currentSession, error, id, json, passwordHash, requireMutation, sha256, toB64, verifyPassword, type Env } from "./index";
 
 type Session = NonNullable<Awaited<ReturnType<typeof currentSession>>>;
@@ -34,6 +35,7 @@ async function changePassword(request: Request, env: Env, session: Session) {
   const attempt = await env.DB.prepare("SELECT failures, locked_until FROM login_attempts WHERE key=?").bind(key).first<{ failures: number; locked_until: string | null }>();
   if (attempt?.locked_until && attempt.locked_until > now()) return error("rate_limited", "Too many attempts. Try again later.", 429, { "retry-after": "60" });
   const user = await env.DB.prepare("SELECT password_hash FROM users WHERE id=?").bind(session.user_id).first<{ password_hash: string | null }>();
+  if (await hit(env, `password:${session.user_id}`, 15 * 60_000) > 10) return error("rate_limited", "Too many attempts. Try again later.", 429, { "retry-after": "60" });
   if (!await verifyPassword(current, user?.password_hash ?? null, env.PASSWORD_PEPPER)) {
     const failures = (attempt?.failures ?? 0) + 1;
     await env.DB.prepare(`INSERT INTO login_attempts (key,failures,window_started_at,locked_until) VALUES (?,?,?,?)
@@ -116,7 +118,23 @@ async function overview(env: Env, userId: string) {
 
 /** Returns null when the path is not one of these routes. */
 export async function ownerRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (/^\/api\/v1\/infrastructure(\/|$)/.test(url.pathname)) return guard(request, env, url, (r) => routes(r, env, url));
+  return routes(request, env, url);
+}
+
+async function routes(request: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
+  if (path === "/api/v1/infrastructure/audit" && request.method === "GET") {
+    const session = await currentSession(request, env);
+    return session?.role === "owner" ? json({ data: await auditTrail(env, session.user_id) }) : error("forbidden", "Only the owner can see this.", 403);
+  }
+  if (path === "/api/v1/infrastructure/rotate-key" && request.method === "POST") {
+    const checked = await requireMutation(request, env);
+    if (checked.response) return checked.response;
+    if (checked.session.role !== "owner") return error("forbidden", "Only the owner can manage keys.", 403);
+    if ((env.SECRETS_KEY?.length ?? 0) < 32) return error("not_configured", "SECRETS_KEY needs at least 32 characters.", 503);
+    return rotateKey(env, checked.session.user_id);
+  }
   if (path.startsWith("/api/v1/infrastructure/operations") || /^\/api\/v1\/infrastructure\/accounts\/\w+\/actions$/.test(path)) return operationRoutes(request, env, url);
   if (path.startsWith("/api/v1/infrastructure/accounts")) return accountRoutes(request, env, url);
   const sessionMatch = path.match(/^\/api\/v1\/auth\/sessions\/([^/]+)$/);
@@ -127,7 +145,7 @@ export async function ownerRoutes(request: Request, env: Env, url: URL): Promise
     const checked = await requireMutation(request, env);
     if (checked.response) return checked.response;
     if (checked.session.role !== "owner") return error("forbidden", "Only the owner can manage keys.", 403);
-    if (!env.SECRETS_KEY) return error("not_configured", "Set SECRETS_KEY on the API Worker first.", 503);
+    if ((env.SECRETS_KEY?.length ?? 0) < 32) return error("not_configured", "Set SECRETS_KEY (32 characters or more) on the API Worker first.", 503);
     const body = await bodyJson(request);
     const name = body?.name as Name, value = typeof body?.value === "string" ? body.value.trim() : null;
     if (!NAMES.includes(name) || value === null || value.length > 512 || /[^\x21-\x7e]/.test(value)) return error("validation_failed", "That key is not valid.", 422);
@@ -146,7 +164,7 @@ export async function ownerRoutes(request: Request, env: Env, url: URL): Promise
     }
     if (path === "/api/v1/activity") {
       // Failed logins have no user_id; this is a single-owner deployment.
-      return json({ data: await all(env, "SELECT id,action,resource_type,resource_id,created_at FROM audit_events WHERE user_id=? OR (user_id IS NULL AND action='auth.login_failed') ORDER BY created_at DESC LIMIT 50", session.user_id) });
+      return json({ data: await all(env, "SELECT id,action,resource_type,resource_id,created_at FROM audit_events WHERE user_id=? OR (user_id IS NULL AND action='auth.login_failed' AND ?='owner') ORDER BY created_at DESC LIMIT 50", session.user_id, session.role) });
     }
     if (path === "/api/v1/trash") return json({ data: await trash(env, session.user_id) });
     if (path === "/api/v1/search") return json({ data: await search(env, session.user_id, url.searchParams.get("q") ?? "") });

@@ -93,3 +93,13 @@ not offered. States: `succeeded` only when the provider confirms it; `accepted` 
 reports no result (restarts); `unknown` after a lost answer or 30 minutes without confirmation.
 
 Keys need write access: Cloudflare tokens need Workers Scripts and Pages edit permissions.
+
+## Security
+
+Infrastructure routes are owner only, CSRF checked and rate limited (30 changes and 300 reads a minute). Changing keys and
+destructive operations need a sign-in from the last 12 hours. Refused requests and failed logins are audited
+(`GET /api/v1/infrastructure/audit`). Keys are AES-GCM encrypted under `SECRETS_KEY` (32+ random characters).
+
+To change `SECRETS_KEY`: set the old value as `SECRETS_KEY_PREVIOUS`, set the new `SECRETS_KEY`, call
+`POST /api/v1/infrastructure/rotate-key`, then delete `SECRETS_KEY_PREVIOUS`. Revoking a key here only forgets it; also
+revoke it at the provider.
