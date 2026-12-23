@@ -74,6 +74,7 @@ export const render: Adapter = {
       ? await call(`${API}/environments?limit=100&projectId=${projects.map((p) => encodeURIComponent(p.id)).join(",")}`)
         .then((rows: any[]) => rows.map((r) => r.environment), () => { context.warn("Environment names are unavailable."); return []; })
       : [];
+    const projectIdByEnv = new Map<string, string>(projects.flatMap((p) => (p.environmentIds ?? []).map((e: string) => [e, p.id] as [string, string])));
     const projectByEnv = new Map<string, string>(projects.flatMap((p) => (p.environmentIds ?? []).map((e: string) => [e, p.name] as [string, string])));
     const envName = new Map<string, string>(environments.map((e) => [e.id, e.name]));
     const workspace = new Map<string, string>(owners.map((o) => [o.id, o.name]));
@@ -81,7 +82,7 @@ export const render: Adapter = {
     const base = (x: any, group: string) => {
       const ownerId = x.ownerId ?? x.owner?.id;
       return {
-        id: x.id, group, name: x.name, project: projectByEnv.get(x.environmentId) ?? null,
+        id: x.id, group, name: x.name, projectId: projectIdByEnv.get(x.environmentId) ?? null, environmentId: x.environmentId ?? null, project: projectByEnv.get(x.environmentId) ?? null,
         environment: envName.get(x.environmentId) ?? x.environmentId ?? null,
         workspace: workspace.get(ownerId) ?? x.owner?.name ?? null, dashboardUrl: x.dashboardUrl ?? null,
         createdAt: iso(x.createdAt), updatedAt: iso(x.updatedAt), url: null as string | null,

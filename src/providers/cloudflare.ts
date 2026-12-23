@@ -81,7 +81,7 @@ const LISTERS: [group: string, label: string, list: Lister][] = [
 
 export const cloudflare: Adapter = {
   id: "cloudflare", name: "Cloudflare", tokenField: "token",
-  help: "Use an API token with read access to Workers Scripts, Pages, D1, KV, R2 and Zones. Missing permissions are listed after syncing.",
+  help: "Use an API token with read access to Workers Scripts, Pages, D1, KV, R2 and Zones. Deploying and rolling back also need edit access to Workers Scripts and Pages. Missing permissions are listed after syncing.",
   fields: [{ name: "token", label: "API token", secret: true, required: true }, { name: "accountId", label: "Account ID", secret: false, required: false }],
   async list({ accountId }, call, context) {
     const accounts: Account[] = accountId

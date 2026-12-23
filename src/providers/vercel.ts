@@ -43,7 +43,7 @@ export const vercel: Adapter = {
           const host = p.targets?.production?.alias?.[0] ?? d?.url;
           if (team.id) teamOf.set(p.id, team.id);
           out.push({
-            id: p.id, group: "project", project: p.name, name: p.name, kind: p.framework ?? "project", workspace: team.name,
+            id: p.id, group: "project", scope: team.id, project: p.name, name: p.name, kind: p.framework ?? "project", workspace: team.name,
             status: p.paused ? "suspended" : STATUS[state] ?? "unknown",
             detail: p.paused ? "Paused" : state ? state.toLowerCase() : "No deployment reported",
             url: host ? `https://${host}` : null,

@@ -2,6 +2,7 @@
 import { infrastructure, forgetUsage } from "./infra";
 import { NAMES, credentialStatus, saveCredential, withCredentials, type Name } from "./credentials";
 import { accountRoutes } from "./accounts";
+import { operationRoutes } from "./operations";
 import { bodyJson, currentSession, error, id, json, passwordHash, requireMutation, sha256, toB64, verifyPassword, type Env } from "./index";
 
 type Session = NonNullable<Awaited<ReturnType<typeof currentSession>>>;
@@ -116,6 +117,7 @@ async function overview(env: Env, userId: string) {
 /** Returns null when the path is not one of these routes. */
 export async function ownerRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
+  if (path.startsWith("/api/v1/infrastructure/operations") || /^\/api\/v1\/infrastructure\/accounts\/\w+\/actions$/.test(path)) return operationRoutes(request, env, url);
   if (path.startsWith("/api/v1/infrastructure/accounts")) return accountRoutes(request, env, url);
   const sessionMatch = path.match(/^\/api\/v1\/auth\/sessions\/([^/]+)$/);
   const restoreMatch = path.match(/^\/api\/v1\/trash\/([^/]+)\/([^/]+)\/restore$/);

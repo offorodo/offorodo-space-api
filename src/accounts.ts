@@ -29,7 +29,7 @@ async function existing(env: Env, userId: string): Promise<{ id: string; provide
   return found.flatMap(([provider, values]) => values ? [{ id: `usage_${provider}`, provider, values }] : []);
 }
 
-async function listing(env: Env, userId: string) {
+export async function listing(env: Env, userId: string) {
   const saved = await rows(env, userId);
   const opened = await Promise.all(saved.map((r) => open(env, userId, r)));
   const same = (provider: string, values: Record<string, string>) => saved.some((r, i) => r.provider === provider
@@ -66,7 +66,7 @@ const MAX_STORED = 1_800_000;
 
 const hash = async (value: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)))));
 
-async function account(env: Env, userId: string, accountId: string): Promise<Opened | null> {
+export async function account(env: Env, userId: string, accountId: string): Promise<Opened | null> {
   if (accountId.startsWith("usage_")) {
     const found = (await existing(env, userId)).find((a) => a.id === accountId);
     return found ? { provider: found.provider, values: found.values, version: await hash(JSON.stringify(found.values)) } : null;
@@ -76,7 +76,7 @@ async function account(env: Env, userId: string, accountId: string): Promise<Ope
 }
 
 /** The saved inventory, ignored if it was read with a different key. */
-async function load(env: Env, userId: string, accountId: string, version: string): Promise<{ data: Snapshot; attempted: number } | null> {
+export async function load(env: Env, userId: string, accountId: string, version: string): Promise<{ data: Snapshot; attempted: number } | null> {
   const row = await env.DB.prepare("SELECT key_version,state,message,fetched_at,attempted_at,resources,warnings FROM infra_snapshots WHERE user_id=? AND account_id=?").bind(userId, accountId).first<Saved>();
   if (!row || row.key_version !== version) return null;
   return {
@@ -97,6 +97,15 @@ async function store(env: Env, userId: string, accountId: string, version: strin
   }
   await env.DB.prepare("INSERT INTO infra_snapshots (user_id,account_id,key_version,state,message,fetched_at,attempted_at,resources,warnings) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,account_id) DO UPDATE SET key_version=excluded.key_version, state=excluded.state, message=excluded.message, fetched_at=excluded.fetched_at, attempted_at=excluded.attempted_at, resources=excluded.resources, warnings=excluded.warnings")
     .bind(userId, accountId, version, data.state, data.message, data.fetched_at, new Date(attempted).toISOString(), resources, JSON.stringify(data.warnings)).run();
+}
+
+/** Makes the next refresh of this account ask the provider again, including this resource's details. */
+export async function markStale(env: Env, userId: string, accountId: string, resourceId: string) {
+  const row = await env.DB.prepare("SELECT resources FROM infra_snapshots WHERE user_id=? AND account_id=?").bind(userId, accountId).first<{ resources: string }>();
+  if (!row) return;
+  const resources = (JSON.parse(row.resources) as Resource[]).map((r) => r.id === resourceId ? { ...r, checkedAt: null } : r);
+  await env.DB.prepare("UPDATE infra_snapshots SET attempted_at=?, resources=? WHERE user_id=? AND account_id=?")
+    .bind(new Date(0).toISOString(), JSON.stringify(resources), userId, accountId).run();
 }
 
 const failed = (message: string): Snapshot => ({ state: "unavailable", fetched_at: null, message, resources: [], warnings: [] });

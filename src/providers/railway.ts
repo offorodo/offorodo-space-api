@@ -30,7 +30,7 @@ async function query(call: Call, q: string, variables: object = {}) {
 function resources(project: any, workspace: string | null): Resource[] {
   const environments = new Map<string, string>(nodes(project.environments).map((e) => [e.id, e.name]));
   const page = `https://railway.com/project/${encodeURIComponent(project.id)}`;
-  const common = { project: project.name as string, workspace };
+  const common = { project: project.name as string, projectId: project.id as string, workspace };
   const out: Resource[] = [];
   for (const service of nodes(project.services)) {
     const instances = nodes(service.serviceInstances);
@@ -39,7 +39,7 @@ function resources(project: any, workspace: string | null): Resource[] {
       const custom: string[] = instance?.domains?.customDomains?.map((d: any) => d.domain) ?? [];
       const host = custom[0] ?? instance?.domains?.serviceDomains?.[0]?.domain;
       out.push({
-        ...common, id: env ? `${service.id}:${env}` : service.id, group: "service", name: service.name, kind: "service",
+        ...common, id: env ? `${service.id}:${env}` : service.id, environmentId: env ?? null, group: "service", name: service.name, kind: "service",
         environment: env ? environments.get(env) ?? env : null, region: instance?.region ?? null,
         status: STATUS[state] ?? "unknown", detail: state ? state.toLowerCase() : "No deployment",
         url: host ? `https://${host}` : null, domains: custom,

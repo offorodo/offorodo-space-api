@@ -6,6 +6,8 @@ export type Resource = {
   status: Status; detail: string; url: string | null; dashboardUrl: string | null; updatedAt: string | null;
   /** The listing this came from. A failed listing makes its resources stale, not missing. */
   group: string;
+  /** Provider ids used by operations: the Vercel team, and the project and environment the resource sits in. */
+  scope?: string | null; projectId?: string | null; environmentId?: string | null;
   workspace?: string | null; environment?: string | null; region?: string | null; plan?: string | null;
   domains?: string[]; repo?: string | null; branch?: string | null; source?: string | null;
   createdAt?: string | null; deployedAt?: string | null; deployments?: Deployment[]; sizeBytes?: number | null;

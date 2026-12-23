@@ -1,4 +1,5 @@
 import { syncStalest } from "./accounts";
+import { advanceOperations } from "./operations";
 import { ownerRoutes, recordActivity } from "./owner";
 
 export interface Env {
@@ -134,7 +135,9 @@ async function publicConfig(env: Env, config: Record<string, unknown>) {
 
 export default {
   async scheduled(_event: unknown, env: Env): Promise<void> {
-    await syncStalest(env);
+    // Both call providers, and one run only has room for one of them.
+    const advanced = await advanceOperations(env).catch(() => 0);
+    if (!advanced) await syncStalest(env);
   },
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);

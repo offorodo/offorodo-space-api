@@ -72,3 +72,24 @@ Owner-only routes under `/api/v1/infrastructure/accounts` (GET, POST, PATCH `/:i
 To deploy: `npx wrangler d1 migrations apply offorodo-space-db --remote` (adds `0010_infra_accounts.sql`), then `npx wrangler deploy`. Deploy the Worker before the frontend.
 
 To add a provider, write an `Adapter` in `src/providers/` and list it in `src/providers/index.ts`.
+
+## Operations
+
+`GET /api/v1/infrastructure/accounts/:id/actions?resource=` lists what the provider allows now. `POST /api/v1/infrastructure/operations`
+runs one (`account`, `resource`, `action`, `key`, `params`, `confirm`); `GET .../operations` is the log and `GET .../operations/:id`
+asks the provider how it is going. Apply `0012_infra_operations.sql` before deploying.
+
+| Resource | Operations |
+| --- | --- |
+| Render services | suspend, resume, restart, deploy, clear-cache deploy, redeploy, roll back (by type) |
+| Render Postgres, Key Value | suspend, resume, restart (Postgres only) |
+| Railway services | deploy, redeploy or start, restart, stop, roll back |
+| Vercel projects | pause, resume, deploy (GitHub), redeploy, roll back, custom environments (Pro and Enterprise) |
+| Cloudflare Pages | deploy, retry, roll back |
+| Cloudflare Workers | roll back |
+
+Render and Railway also create and delete environments (names starting "prod", or names that can't be read, can't be deleted here). Anything else is
+not offered. States: `succeeded` only when the provider confirms it; `accepted` when the provider takes the request but
+reports no result (restarts); `unknown` after a lost answer or 30 minutes without confirmation.
+
+Keys need write access: Cloudflare tokens need Workers Scripts and Pages edit permissions.
