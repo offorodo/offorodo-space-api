@@ -380,7 +380,7 @@ const app = {
             const links = Array.isArray(body?.links) ? body.links.slice(0, 30).flatMap((value) => {
               const l = (value ?? {}) as Record<string, unknown>;
               const title = text(l.title, 120), url = text(l.url, 500);
-              return title && /^https?:\\/\\//i.test(url) ? [{ id: text(l.id, 64) || id("lnk"), title, url, note: text(l.note, 200) }] : [];
+              return title && /^https?:\/\//i.test(url) ? [{ id: text(l.id, 64) || id("lnk"), title, url, note: text(l.note, 200) }] : [];
             }) : kept.links;
             const config = {
               title, description, sections, links,
