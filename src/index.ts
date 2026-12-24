@@ -373,8 +373,19 @@ const app = {
               const heading = typeof s.heading === "string" ? s.heading.trim().slice(0,120) : "";
               return heading ? [{ id: typeof s.id === "string" && s.id ? s.id.slice(0,64) : id("sec"), heading, body: typeof s.body === "string" ? s.body.slice(0,2000) : "", hidden: s.hidden === true }] : [];
             }) : (body?.draft === true ? (oldDraft as Record<string, unknown> | undefined)?.sections ?? live.sections : live.sections);
+            const text = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
+            const names = (v: unknown) => selectedIds(v).slice(0, 12);
+            // Older clients omit these, so keep what was stored.
+            const kept = (body?.draft === true ? { ...live, ...(oldDraft as object | undefined) } : live) as Record<string, unknown>;
+            const links = Array.isArray(body?.links) ? body.links.slice(0, 30).flatMap((value) => {
+              const l = (value ?? {}) as Record<string, unknown>;
+              const title = text(l.title, 120), url = text(l.url, 500);
+              return title && /^https?:\\/\\//i.test(url) ? [{ id: text(l.id, 64) || id("lnk"), title, url, note: text(l.note, 200) }] : [];
+            }) : kept.links;
             const config = {
-              title, description, sections,
+              title, description, sections, links,
+              order: Array.isArray(body?.order) ? names(body.order) : kept.order,
+              hidden_blocks: Array.isArray(body?.hidden_blocks) ? names(body.hidden_blocks) : kept.hidden_blocks,
               show_projects:body?.show_projects===true,
               show_bookmarks:body?.show_bookmarks===true,
               show_collections:body?.show_collections===true,
