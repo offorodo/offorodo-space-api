@@ -372,7 +372,7 @@ const app = {
             const selectedIds = (value: unknown) => Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 128))].slice(0,100) : [];
             const stored = await env.DB.prepare("SELECT config_json FROM homepage_config WHERE user_id=?").bind(checked.session.user_id).first<{config_json:string}>();
             const { draft: oldDraft, ...live } = (stored ? JSON.parse(stored.config_json) : {}) as Record<string, unknown>;
-            const sections = Array.isArray(body?.sections) ? body.sections.slice(0,20).flatMap((value) => {
+            const sections = Array.isArray(body?.sections) ? body.sections.slice(0,100).flatMap((value) => {
               const s = (value ?? {}) as Record<string, unknown>;
               const heading = typeof s.heading === "string" ? s.heading.trim().slice(0,120) : "";
               return heading ? [{ id: typeof s.id === "string" && s.id ? s.id.slice(0,64) : id("sec"), heading, body: typeof s.body === "string" ? s.body.slice(0,2000) : "", hidden: s.hidden === true }] : [];
