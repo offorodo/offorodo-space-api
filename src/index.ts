@@ -1,3 +1,4 @@
+import { readTheme, parseTheme, writeTheme, publicTheme } from "./theme";
 import { syncStalest } from "./accounts";
 import { advanceOperations } from "./operations";
 import { ownerRoutes, recordActivity } from "./owner";
@@ -399,6 +400,20 @@ const app = {
             response = json({data:config});
           }
         }
+      } else if (url.pathname === "/api/v1/theme" && request.method === "GET") {
+        const session = await currentSession(request, env);
+        response = session ? json({ data: await readTheme(env.DB, session.user_id) }) : error("unauthenticated", "Sign in to continue.", 401);
+      } else if (url.pathname === "/api/v1/theme" && request.method === "PATCH") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const state = parseTheme(await bodyJson(request));
+          if (!state) response = error("validation_failed", "Check the theme name and CSS (50,000 characters maximum, 10 themes).", 422);
+          else { await writeTheme(env.DB, checked.session.user_id, state); response = json({ data: state }); }
+        }
+      } else if (url.pathname === "/api/v1/public/theme" && request.method === "GET") {
+        const owner = await env.DB.prepare("SELECT id FROM users WHERE role='owner' AND status='active' LIMIT 1").first<{id:string}>();
+        response = json({ data: owner ? publicTheme(await readTheme(env.DB, owner.id)) : null });
       } else if (url.pathname === "/api/v1/public/homepage" && request.method === "GET") {
         const owner = await env.DB.prepare("SELECT id FROM users WHERE role='owner' AND status='active' LIMIT 1").first<{id:string}>();
         if (!owner) response = json({data:null});
@@ -633,7 +648,7 @@ const app = {
       } else response = error("not_found", "Route not found.", 404);
       }
     }
-    const changed = url.pathname.match(/^\/api\/v1\/(vaults|notes|projects|bookmarks|collections|homepage)(?:\/([^/]+))?/);
+    const changed = url.pathname.match(/^\/api\/v1\/(vaults|notes|projects|bookmarks|collections|homepage|theme)(?:\/([^/]+))?/);
     if (changed && response.ok && ["POST", "PATCH", "DELETE"].includes(request.method)) {
       const session = await currentSession(request, env);
       const verb = request.method === "POST" ? "created" : request.method === "PATCH" ? "updated" : "deleted";
