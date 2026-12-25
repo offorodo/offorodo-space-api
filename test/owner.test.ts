@@ -119,6 +119,18 @@ describe("owner tools", () => {
     expect((await call("GET", "/api/v1/search?q=secret")).data).toHaveLength(1);
   });
 
+  it("renames a note and refuses a taken or nested path", async () => {
+    const vault = (await call("POST", "/api/v1/vaults", { name: "v" })).data.id;
+    const add = async (path: string) => (await call("POST", `/api/v1/vaults/${vault}/notes`, { path, content: "x" })).data.id;
+    const note = await add("/a.md");
+    await add("/b.md");
+    const patch = (path: string) => call("PATCH", `/api/v1/notes/${note}`, { content: "x", path });
+    expect((await patch("/c.md")).data.path).toBe("/c.md");
+    expect((await patch("/b.md")).status).toBe(409);
+    expect((await patch("/d/e.md")).status).toBe(422);
+    expect((await call("GET", `/api/v1/notes/${note}`)).data.path).toBe("/c.md");
+  });
+
   it("changes the password and signs out other sessions", async () => {
     const first = { cookie, csrf };
     await login(PASSWORD);

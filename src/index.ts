@@ -659,11 +659,17 @@ const app = {
             const body = await bodyJson(request);
             const content = typeof body?.content === "string" ? body.content : null;
             const size = content === null ? 0 : new TextEncoder().encode(content).length;
+            // `path` is optional and renames the note; it follows the same rules as on create.
+            const path = typeof body?.path === "string" ? body.path : null;
+            const name = path === null ? null : path.slice(1);
             if (content === null || size > 524288) response = error("invalid_request", "Note content is missing or larger than 512 KiB.", 400);
+            else if (path !== null && (path.length > 1024 || !/^\/[^/]+\.md$/i.test(path))) response = error("validation_failed", "Use a root-level .md path.", 422);
             else {
-              const result = await env.DB.prepare(`UPDATE files SET content=?, size_bytes=?, sha256=?, current_version=current_version+1, updated_at=? WHERE ${owned}`)
-                .bind(content, size, await sha256(content), now, noteId, checked.session.user_id).run();
-              response = result.meta.changes ? json({ data: { id: noteId, content, updated_at: now } }) : error("not_found", "Note not found.", 404);
+              try {
+                const result = await env.DB.prepare(`UPDATE files SET content=?, size_bytes=?, sha256=?, path=COALESCE(?,path), name=COALESCE(?,name), current_version=current_version+1, updated_at=? WHERE ${owned}`)
+                  .bind(content, size, await sha256(content), path, name, now, noteId, checked.session.user_id).run();
+                response = result.meta.changes ? json({ data: { id: noteId, content, updated_at: now, ...(path === null ? {} : { path }) } }) : error("not_found", "Note not found.", 404);
+              } catch { response = error("conflict", "A note with that title already exists in this vault.", 409); }
             }
           }
         }
