@@ -82,4 +82,16 @@ describe("library", () => {
     await call("DELETE", `/api/v1/library/${id}`);
     expect((await call("DELETE", `/api/v1/library/${id}`)).data.purge).toBe(file.pathname);
   });
+
+  it("keeps a scheduled file private until its date", async () => {
+    const { id } = (await call("POST", "/api/v1/library", { pathname: "library/b/y.png", name: "y.png", mime: "image/png", size: 3 })).data;
+    const open = async () => (await call("GET", `/api/v1/public/library/${id}`, undefined, false)).status;
+    await call("PATCH", `/api/v1/library/${id}`, { published: true, section: "files", show_from: "2999-01-01T00:00:00Z" });
+    expect(await open()).toBe(404);
+    expect((await call("GET", "/api/v1/public/library", undefined, false)).data).toEqual([]);
+    expect((await call("PATCH", `/api/v1/library/${id}`, { show_from: "soon" })).status).toBe(400);
+    await call("PATCH", `/api/v1/library/${id}`, { show_from: null, section: "nonsense" });
+    expect(await open()).toBe(200);
+    expect((await call("GET", "/api/v1/library")).data[0].section).toBe("files");
+  });
 });
