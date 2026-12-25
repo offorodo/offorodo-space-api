@@ -3,6 +3,7 @@ import { syncStalest } from "./accounts";
 import { advanceOperations } from "./operations";
 import { ownerRoutes, recordActivity } from "./owner";
 import { hit } from "./security";
+import { libraryRoutes } from "./library";
 
 export interface Env {
   DB: D1Database;
@@ -161,6 +162,8 @@ const app = {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
     let response: Response;
+    const library = await libraryRoutes(request, env, url);
+    if (library) return library;
     const owned = await ownerRoutes(request, env, url);
     if (owned) {
       response = owned;
