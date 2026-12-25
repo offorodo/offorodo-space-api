@@ -126,6 +126,26 @@ export async function requireMutation(request: Request, env: Env) {
 }
 export function id(prefix: string) { return `${prefix}_${crypto.randomUUID().replace(/-/g, "")}`; }
 
+/** The homepage's smaller sections. Anything unexpected is dropped and every text is capped. */
+export function parseExtras(value: unknown) {
+  const v = (value ?? {}) as Record<string, unknown>;
+  const text = (x: unknown, max: number) => typeof x === "string" ? x.trim().slice(0, max) : "";
+  const list = (x: unknown) => Array.isArray(x) ? x : [];
+  return {
+    now: text(v.now, 600),
+    quote: text(v.quote, 400),
+    quote_by: text(v.quote_by, 120),
+    timeline: list(v.timeline).slice(0, 30).flatMap((row) => {
+      const r = (row ?? {}) as Record<string, unknown>;
+      const title = text(r.title, 120);
+      return title ? [{ id: text(r.id, 64) || id("tml"), when: text(r.when, 40), title, note: text(r.note, 300) }] : [];
+    }),
+    interests: list(v.interests).map((x) => text(x, 60)).filter(Boolean).slice(0, 40),
+    contact: text(v.contact, 300),
+    email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(v.email, 200)) ? text(v.email, 200) : "",
+  };
+}
+
 /** Drops selected ids that are private, unlisted or deleted before they leave the server. */
 async function publicConfig(env: Env, config: Record<string, unknown>) {
   const result = { ...config };
@@ -378,7 +398,7 @@ const app = {
               return heading ? [{ id: typeof s.id === "string" && s.id ? s.id.slice(0,64) : id("sec"), heading, body: typeof s.body === "string" ? s.body.slice(0,2000) : "", hidden: s.hidden === true }] : [];
             }) : (body?.draft === true ? (oldDraft as Record<string, unknown> | undefined)?.sections ?? live.sections : live.sections);
             const text = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
-            const names = (v: unknown) => selectedIds(v).slice(0, 12);
+            const names = (v: unknown) => selectedIds(v).slice(0, 30);
             // Older clients omit these, so keep what was stored.
             const kept = (body?.draft === true ? { ...live, ...(oldDraft as object | undefined) } : live) as Record<string, unknown>;
             const links = Array.isArray(body?.links) ? body.links.slice(0, 30).flatMap((value) => {
@@ -388,6 +408,7 @@ const app = {
             }) : kept.links;
             const config = {
               title, description, sections, links,
+              extras: body?.extras && typeof body.extras === "object" ? parseExtras(body.extras) : kept.extras,
               order: Array.isArray(body?.order) ? names(body.order) : kept.order,
               hidden_blocks: Array.isArray(body?.hidden_blocks) ? names(body.hidden_blocks) : kept.hidden_blocks,
               show_projects:body?.show_projects===true,
