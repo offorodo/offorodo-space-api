@@ -4,6 +4,7 @@ import { advanceOperations } from "./operations";
 import { ownerRoutes, recordActivity } from "./owner";
 import { hit } from "./security";
 import { libraryRoutes } from "./library";
+import { readerRoutes } from "./reader";
 
 export interface Env {
   DB: D1Database;
@@ -14,6 +15,8 @@ export interface Env {
   RENDER_API_KEY?: string; RENDER_SERVICE_ID?: string;
   INFRA_LIMITS?: string;
   SECRETS_KEY?: string;
+  /** Shared with the frontend; when set, only it can read storage paths. */
+  FILE_KEY?: string;
   SECRETS_KEY_PREVIOUS?: string;
 }
 
@@ -204,6 +207,8 @@ const app = {
     let response: Response;
     const library = await libraryRoutes(request, env, url);
     if (library) return library;
+    const reader = await readerRoutes(request, env, url);
+    if (reader) return reader;
     const owned = await ownerRoutes(request, env, url);
     if (owned) {
       response = owned;

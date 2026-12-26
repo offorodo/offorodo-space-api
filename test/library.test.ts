@@ -94,4 +94,37 @@ describe("library", () => {
     expect(await open()).toBe(200);
     expect((await call("GET", "/api/v1/library")).data[0].section).toBe("files");
   });
+
+  it("keeps storage paths out of public replies", async () => {
+    const { id } = (await call("POST", "/api/v1/library", { pathname: "library/c/secret-name.png", name: "z.png", mime: "image/png", size: 3 })).data;
+    await call("PATCH", `/api/v1/library/${id}`, { published: true });
+    const listed = (await call("GET", "/api/v1/public/library", undefined, false)).data;
+    expect(listed[0].id).toBe(id);
+    expect(JSON.stringify(listed)).not.toContain("secret-name");
+    // Without a key the frontend server still needs the path for one file.
+    expect((await call("GET", `/api/v1/public/library/${id}`, undefined, false)).data.pathname).toBe("library/c/secret-name.png");
+    env.FILE_KEY = "k".repeat(32);
+    expect((await call("GET", `/api/v1/public/library/${id}`, undefined, false)).data.pathname).toBeUndefined();
+    const trusted = await worker.fetch(new Request(`https://api.example.test/api/v1/public/library/${id}`, { headers: { "x-file-key": env.FILE_KEY } }), env);
+    expect(((await trusted.json()) as any).data.pathname).toBe("library/c/secret-name.png");
+    delete env.FILE_KEY;
+  });
+
+  it("keeps highlights and one reading place per note, for the owner only", async () => {
+    const vault = (await call("POST", "/api/v1/vaults", { name: "Notes" })).data.id;
+    const note = (await call("POST", `/api/v1/vaults/${vault}/notes`, { path: "/a.md", content: "Some words to keep." })).data.id;
+    const marks = `/api/v1/notes/${note}/marks`;
+    const mark = (await call("POST", marks, { kind: "highlight", start: 5, quote: "words", note: "why" })).data;
+    await call("POST", marks, { kind: "place", start: 0, quote: "Some" });
+    await call("POST", marks, { kind: "place", start: 14, quote: "keep" });
+    expect((await call("GET", marks)).data.map((m: any) => [m.kind, m.start])).toEqual([["highlight", 5], ["place", 14]]);
+    expect((await call("GET", marks, undefined, false)).status).toBe(401);
+    expect((await call("POST", marks, { kind: "highlight", start: 0, quote: "x" }, false)).status).toBe(401);
+    expect((await call("POST", marks, { kind: "highlight", start: -1, quote: "x" })).status).toBe(400);
+    expect((await call("PATCH", `/api/v1/marks/${mark.id}`, { note: "changed" })).status).toBe(200);
+    expect((await call("DELETE", `/api/v1/marks/${mark.id}`, undefined, false)).status).toBe(401);
+    expect((await call("DELETE", `/api/v1/marks/${mark.id}`)).status).toBe(200);
+    await call("DELETE", `/api/v1/notes/${note}`);
+    expect((await call("GET", marks)).status).toBe(404);
+  });
 });

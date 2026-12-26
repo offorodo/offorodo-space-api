@@ -14,9 +14,16 @@ export async function libraryRoutes(request: Request, env: Env, url: URL): Promi
     // A scheduled file stays private until its date.
     const sql = `SELECT ${COLS} FROM library_files WHERE published=1 AND deleted_at IS NULL AND (show_from IS NULL OR show_from<=?)`;
     const now = new Date().toISOString();
-    if (!id) return reply((await env.DB.prepare(`${sql} ORDER BY COALESCE(show_from,created_at) DESC`).bind(now).all()).results);
-    const row = await env.DB.prepare(`${sql} AND id=?`).bind(now, id).first();
-    return row ? reply(row) : fail(404);
+    // Storage paths stay out of public replies. Only the frontend server needs one, to fetch the bytes.
+    if (!id) {
+      const rows = await env.DB.prepare(`${sql} ORDER BY COALESCE(show_from,created_at) DESC`).bind(now).all<Record<string, unknown>>();
+      return reply(rows.results.map(({ pathname: _, ...file }) => file));
+    }
+    const row = await env.DB.prepare(`${sql} AND id=?`).bind(now, id).first<Record<string, unknown>>();
+    if (!row) return fail(404);
+    // With FILE_KEY set on both sides, visitors cannot read a path by asking for one file either.
+    if (env.FILE_KEY && request.headers.get("x-file-key") !== env.FILE_KEY) delete row.pathname;
+    return reply(row);
   }
   let userId: string;
   if (read) {
