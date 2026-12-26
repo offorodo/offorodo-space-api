@@ -146,11 +146,31 @@ export function parseExtras(value: unknown) {
   };
 }
 
+const noteSection = (noteId: string) => `note_${noteId}`.slice(0, 64);
+
+/** The homepage config without one note's public copy, in the live page and any unpublished draft. */
+export function withoutNote(config: Record<string, unknown>, noteId: string): Record<string, unknown> {
+  const gone = noteSection(noteId);
+  const result = { ...config };
+  if (Array.isArray(result.sections)) result.sections = (result.sections as { id?: string }[]).filter((s) => s.id !== gone);
+  if (result.draft && typeof result.draft === "object") result.draft = withoutNote(result.draft as Record<string, unknown>, noteId);
+  return result;
+}
+
 /** Drops selected ids that are private, unlisted or deleted before they leave the server. */
 async function publicConfig(env: Env, config: Record<string, unknown>) {
   const result = { ...config };
   delete result.draft;
-  if (Array.isArray(result.sections)) result.sections = (result.sections as { hidden?: boolean }[]).filter((section) => !section.hidden);
+  if (Array.isArray(result.sections)) {
+    let sections = (result.sections as { id?: string; hidden?: boolean }[]).filter((section) => !section.hidden);
+    // Never serve the copy of a note that is in Trash or gone, however it got there.
+    if (sections.some((s) => s.id?.startsWith("note_fil_"))) {
+      const rows = await env.DB.prepare("SELECT id FROM files WHERE kind='file' AND deleted_at IS NULL").all<{ id: string }>();
+      const alive = new Set(rows.results.map((row) => noteSection(row.id)));
+      sections = sections.filter((s) => !s.id?.startsWith("note_fil_") || alive.has(s.id));
+    }
+    result.sections = sections;
+  }
   for (const [key, table] of [["selected_project_ids", "projects"], ["selected_bookmark_ids", "bookmarks"], ["selected_collection_ids", "collections"]]) {
     if (!Array.isArray(result[key])) continue;
     const rows = await env.DB.prepare(`SELECT id FROM ${table} WHERE visibility='public' AND deleted_at IS NULL`).all<{ id: string }>();
@@ -604,9 +624,11 @@ const app = {
           const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id = ? AND user_id = ? AND deleted_at IS NULL").bind(notesMatch[1], session.user_id).first();
           if (!vault) response = error("not_found", "Vault not found.", 404);
           else {
-            const rows = await env.DB.prepare("SELECT id,vault_id,path,current_version AS revision,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 50")
+            // `?include=content` saves the dashboard one request per note.
+            const content = url.searchParams.get("include") === "content" ? "content," : "";
+            const rows = await env.DB.prepare(`SELECT id,vault_id,path,${content}current_version AS revision,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`)
               .bind(notesMatch[1], session.user_id).all();
-            response = json({ data: rows.results, page: { limit: 50, next_cursor: null, has_more: false } });
+            response = json({ data: rows.results, page: { limit: 500, next_cursor: null, has_more: false } });
           }
         }
       } else if (url.pathname.startsWith("/api/v1/notes/") && request.method === "GET") {
@@ -654,6 +676,11 @@ const app = {
             // Soft delete; move the path aside so the title can be reused.
             const result = await env.DB.prepare(`UPDATE files SET trashed_path=path, path='/.trash/'||id, deleted_at=?, updated_at=? WHERE ${owned}`)
               .bind(now, now, noteId, checked.session.user_id).run();
+            if (result.meta.changes) {
+              const row = await env.DB.prepare("SELECT config_json FROM homepage_config WHERE user_id=?").bind(checked.session.user_id).first<{ config_json: string }>();
+              if (row) await env.DB.prepare("UPDATE homepage_config SET config_json=?,updated_at=? WHERE user_id=?")
+                .bind(JSON.stringify(withoutNote(JSON.parse(row.config_json), noteId)), now, checked.session.user_id).run();
+            }
             response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : error("not_found", "Note not found.", 404);
           } else {
             const body = await bodyJson(request);
