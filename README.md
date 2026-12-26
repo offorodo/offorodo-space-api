@@ -107,3 +107,9 @@ revoke it at the provider.
 ### Deplexo
 
 Connect with an API key from deplexo.com/api-keys: `app:read` to list apps, plus `app:start`, `app:stop` and `app:restart` to control them. CPU and RAM readings are not collected.
+
+## Reader marks and file paths
+
+Apply `0016_reader_marks.sql` before deploying (highlights and saved reading places on notes).
+
+Optional: set the secret `FILE_KEY` here (`npx wrangler secret put FILE_KEY`) and the same value as `FILE_KEY` on the frontend, set on the frontend first. Public replies then never contain a file's storage path except to the frontend server.
