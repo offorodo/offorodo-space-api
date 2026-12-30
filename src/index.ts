@@ -358,7 +358,7 @@ const app = {
           const owned=await env.DB.prepare("SELECT id FROM collections WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(collectionId,checked.session.user_id).first();
           let itemOwned:unknown=null;
           if(itemType==="project") itemOwned=await env.DB.prepare("SELECT id FROM projects WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(itemId,checked.session.user_id).first();
-          else if(itemType==="bookmark") itemOwned=await env.DB.prepare("SELECT id FROM bookmarks WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(itemId,checked.session.user_id).first();
+          else if(itemType==="bookmark") itemOwned=await env.DB.prepare("SELECT id FROM bookmarks WHERE id=? AND user_id=? AND kind='bookmark' AND deleted_at IS NULL").bind(itemId,checked.session.user_id).first();
           else if(itemType==="note") itemOwned=await env.DB.prepare("SELECT f.id FROM files f JOIN vaults v ON v.id=f.vault_id WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NULL AND f.kind='file' AND lower(f.name) LIKE '%.md'").bind(itemId,checked.session.user_id).first();
           if(!owned) response=error("not_found","Collection not found.",404);
           else if(!["project","bookmark","note"].includes(String(itemType)) || !itemId || !itemOwned) response=error("validation_failed","Choose an item that belongs to your vault.",422);
@@ -489,7 +489,7 @@ const app = {
         if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
         else {
           const rows = await env.DB.prepare(`SELECT id,title,url,description,tags_json,visibility,category,sort_order,created_at,updated_at
-            FROM bookmarks WHERE user_id=? AND deleted_at IS NULL ORDER BY sort_order ASC, updated_at DESC LIMIT 300`).bind(session.user_id).all();
+            FROM bookmarks WHERE user_id=? AND kind='bookmark' AND deleted_at IS NULL ORDER BY sort_order ASC, updated_at DESC LIMIT 300`).bind(session.user_id).all();
           response = json({ data: rows.results });
         }
       } else if (url.pathname === "/api/v1/bookmarks" && request.method === "POST") {
@@ -518,7 +518,7 @@ const app = {
         if (checked.response) response = checked.response;
         else {
           const bookmarkId = url.pathname.slice("/api/v1/bookmarks/".length);
-          const existing = await env.DB.prepare("SELECT * FROM bookmarks WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(bookmarkId, checked.session.user_id).first<Record<string, unknown>>();
+          const existing = await env.DB.prepare("SELECT * FROM bookmarks WHERE id=? AND user_id=? AND kind='bookmark' AND deleted_at IS NULL").bind(bookmarkId, checked.session.user_id).first<Record<string, unknown>>();
           const body = await bodyJson(request);
           if (!existing) response = error("not_found", "Bookmark not found.", 404);
           else if (!body) response = error("validation_failed", "A JSON object is required.", 422);
@@ -546,6 +546,7 @@ const app = {
         else {
           const bookmarkId = url.pathname.slice("/api/v1/bookmarks/".length);
           const now = new Date().toISOString();
+          // Matches one row by its own id. Extension 2.4.0 also undoes Reading saves through this route.
           const result = await env.DB.prepare("UPDATE bookmarks SET deleted_at=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(now,now,bookmarkId,checked.session.user_id).run();
           response = result.meta.changes ? new Response(null,{status:204,headers:{"cache-control":"no-store"}}) : error("not_found","Bookmark not found.",404);
         }
@@ -556,7 +557,7 @@ const app = {
         response = json({ data: rows.results });
       } else if (url.pathname === "/api/v1/public/bookmarks" && request.method === "GET") {
         const rows = await env.DB.prepare(`SELECT id,title,url,description,tags_json,category,sort_order,created_at,updated_at
-          FROM bookmarks WHERE visibility='public' AND deleted_at IS NULL ORDER BY sort_order ASC,updated_at DESC LIMIT 100`).all();
+          FROM bookmarks WHERE kind='bookmark' AND visibility='public' AND deleted_at IS NULL ORDER BY sort_order ASC,updated_at DESC LIMIT 100`).all();
         response = json({ data: rows.results });
       } else if (url.pathname === "/api/v1/public/projects" && request.method === "GET") {
         const rows = await env.DB.prepare(`SELECT id,title,description,url,repository_url,preview_url,category,tags_json,sort_order,created_at,updated_at

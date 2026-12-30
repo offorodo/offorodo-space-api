@@ -121,7 +121,7 @@ async function search(env: Env, userId: string, query: string) {
   return all(env, `
     WITH input(uid,q) AS (SELECT ?,?)
     SELECT * FROM (SELECT 'project' AS type, id, title, url FROM projects WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL AND instr(lower(title||' '||description||' '||url||' '||category||' '||tags_json), (SELECT q FROM input))>0 LIMIT 8)
-    UNION ALL SELECT * FROM (SELECT 'bookmark', id, title, url FROM bookmarks WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL AND instr(lower(title||' '||coalesce(description,'')||' '||url||' '||tags_json), (SELECT q FROM input))>0 LIMIT 8)
+    UNION ALL SELECT * FROM (SELECT 'bookmark', id, title, url FROM bookmarks WHERE kind='bookmark' AND user_id=(SELECT uid FROM input) AND deleted_at IS NULL AND instr(lower(title||' '||coalesce(description,'')||' '||url||' '||tags_json), (SELECT q FROM input))>0 LIMIT 8)
     UNION ALL SELECT * FROM (SELECT 'collection', id, title, NULL FROM collections WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL AND instr(lower(title||' '||description), (SELECT q FROM input))>0 LIMIT 8)
     UNION ALL SELECT * FROM (SELECT 'note', f.id, f.name, NULL FROM files f JOIN vaults v ON v.id=f.vault_id WHERE f.kind='file' AND lower(f.name) LIKE '%.md' AND v.user_id=(SELECT uid FROM input) AND v.deleted_at IS NULL AND f.deleted_at IS NULL AND instr(lower(f.name||' '||coalesce(f.content,'')), (SELECT q FROM input))>0 LIMIT 8)`,
     userId, q);
@@ -132,14 +132,14 @@ async function overview(env: Env, userId: string) {
     SELECT
     (SELECT COUNT(*) FROM projects WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL) AS projects,
     (SELECT COUNT(*) FROM projects WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL AND visibility='public') AS public_projects,
-    (SELECT COUNT(*) FROM bookmarks WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL) AS bookmarks,
+    (SELECT COUNT(*) FROM bookmarks WHERE kind='bookmark' AND user_id=(SELECT uid FROM input) AND deleted_at IS NULL) AS bookmarks,
     (SELECT COUNT(*) FROM collections WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL) AS collections,
     (SELECT COUNT(*) FROM files f JOIN vaults v ON v.id=f.vault_id WHERE f.kind='file' AND lower(f.name) LIKE '%.md' AND v.user_id=(SELECT uid FROM input) AND v.deleted_at IS NULL AND f.deleted_at IS NULL) AS notes,
     (SELECT COALESCE(SUM(f.size_bytes),0) FROM files f JOIN vaults v ON v.id=f.vault_id WHERE v.user_id=(SELECT uid FROM input)) AS note_bytes`).bind(userId).first<Row>();
   const recent = await all(env, `
     WITH input(uid) AS (SELECT ?)
     SELECT 'project' AS type, id, title, updated_at FROM projects WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL
-    UNION ALL SELECT 'bookmark', id, title, updated_at FROM bookmarks WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL
+    UNION ALL SELECT 'bookmark', id, title, updated_at FROM bookmarks WHERE kind='bookmark' AND user_id=(SELECT uid FROM input) AND deleted_at IS NULL
     UNION ALL SELECT 'collection', id, title, updated_at FROM collections WHERE user_id=(SELECT uid FROM input) AND deleted_at IS NULL
     UNION ALL SELECT 'note', f.id, f.name, f.updated_at FROM files f JOIN vaults v ON v.id=f.vault_id WHERE f.kind='file' AND lower(f.name) LIKE '%.md' AND v.user_id=(SELECT uid FROM input) AND v.deleted_at IS NULL AND f.deleted_at IS NULL
     ORDER BY updated_at DESC LIMIT 8`, userId);

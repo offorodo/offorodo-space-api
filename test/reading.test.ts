@@ -46,7 +46,11 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   const json = response.status === 204 ? null : (await response.json()) as any;
   return { status: response.status, data: json?.data, code: json?.error?.code, text: JSON.stringify(json), response };
 }
-const bookmark = async (tags: string[] = []) => (await call("POST", "bookmarks", { title: "A page", url: "https://example.test/a", tags })).data.id as string;
+const bookmark = async (tags: string[] = []) => {
+  const id = (await call("POST", "bookmarks", { title: "A page", url: "https://example.test/a", tags })).data.id as string;
+  db.prepare("UPDATE bookmarks SET kind='reading' WHERE id=?").run(id);
+  return id;
+};
 const save = (id: string, content = "<p>Hello</p>") => call("POST", `reading/bookmarks/${id}/content`, { content, title: "Hello", word_count: 1 });
 const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 const due = () => db.exec("UPDATE blob_deletions SET delete_after='2000-01-01T00:00:00.000Z'");
@@ -87,10 +91,11 @@ describe("migration 0017", () => {
 
 describe("existing bookmark API", () => {
   it("returns the same fields and keeps the tag index in step", async () => {
-    const id = await bookmark(["a", "b"]);
+    const id = (await call("POST", "bookmarks", { title: "A page", url: "https://example.test/a", tags: ["a", "b"] })).data.id;
     const listed = (await call("GET", "bookmarks")).data[0];
     expect(Object.keys(listed)).toEqual(["id", "title", "url", "description", "tags_json", "visibility", "category", "sort_order", "created_at", "updated_at"]);
     await call("PATCH", `bookmarks/${id}`, { tags: ["b", "c"] });
+    db.prepare("UPDATE bookmarks SET kind='reading' WHERE id=?").run(id);
     expect((await call("GET", "reading/tags")).data.map((t: any) => t.name)).toEqual(["b", "c"]);
   });
 });
@@ -296,5 +301,117 @@ describe("statistics, caching and limits", () => {
     expect(last).toBe(429);
     cookie = "";
     expect((await call("GET", "reading/stats")).status).toBe(401);
+  });
+});
+
+describe("Reading is separate from Bookmarks", () => {
+  const page = "<html><body><article><h1>T</h1><p>" + "Slow reading rewards attention. ".repeat(30) + "</p></article></body></html>";
+  it("saves and highlights without touching bookmarks, once per page", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(page, { headers: { "Content-Type": "text/html" } }));
+    const body = { url: "https://example.test/post", title: "T", quote: "Slow reading", prefix: "", suffix: " rewards" };
+    const first = await call("POST", "reading/save", body);
+    expect(first.data).toMatchObject({ created: true, article: true });
+    expect((await call("POST", "reading/save", body)).data).toMatchObject({ id: first.data.id, created: false, highlight_id: null });
+    expect((await call("GET", "bookmarks")).data).toEqual([]);
+    expect((await call("GET", "reading/library")).data).toHaveLength(1);
+    expect((await call("GET", "reading/marks")).data).toHaveLength(1);
+    await call("POST", "bookmarks", { title: "Link", url: body.url });
+    expect((await call("GET", "bookmarks")).data).toHaveLength(1);
+    expect((await call("GET", "reading/library")).data).toHaveLength(1);
+  });
+  it("keeps the entry and highlight when the page cannot be fetched", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 403 }));
+    const saved = await call("POST", "reading/save", { url: "https://example.test/x", quote: "words" });
+    expect(saved.data).toMatchObject({ created: true, article: false });
+    expect(saved.data.highlight_id).toBeTruthy();
+    expect((await call("POST", "reading/save", { url: "javascript:alert(1)" })).status).toBe(422);
+  });
+  it("migration moves what was read and leaves bookmarks in place", () => {
+    const old = new DatabaseSync(":memory:");
+    old.exec("PRAGMA foreign_keys = ON");
+    for (const f of files.filter((f) => f < "0021")) old.exec(sql(f));
+    old.exec(`INSERT INTO users (id,email) VALUES ('u1','a@example.test');
+      INSERT INTO bookmarks (id,user_id,title,url) VALUES ('read','u1','R','https://r.test'),('plain','u1','P','https://p.test');
+      INSERT INTO articles (bookmark_id,user_id,blob_pathname) VALUES ('read','u1','articles/read/1.txt');
+      INSERT INTO highlights (id,user_id,bookmark_id,quote,start_offset,end_offset,created_at,updated_at) VALUES ('h','u1','read','q',0,1,'t','t');`);
+    old.exec(sql("0021_reading_separate_from_bookmarks.sql"));
+    expect(old.prepare("SELECT id,kind FROM bookmarks ORDER BY id").all()).toEqual([
+      { id: "plain", kind: "bookmark" }, { id: "rd_read", kind: "reading" }, { id: "read", kind: "bookmark" }]);
+    for (const t of ["articles", "highlights"]) expect(old.prepare(`SELECT bookmark_id FROM ${t}`).get()).toEqual({ bookmark_id: "rd_read" });
+    expect(old.prepare("SELECT COUNT(*) AS n FROM blob_deletions").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("independence, delete and retry", () => {
+  const url = "https://example.test/same";
+  const html = "<html><body><article><h1>T</h1><p>" + "Slow reading rewards attention. ".repeat(30) + "</p></article></body></html>";
+  const ok = () => vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(html, { headers: { "Content-Type": "text/html" } }));
+  const both = async () => ({
+    bkm: (await call("POST", "bookmarks", { title: "Link", url })).data.id as string,
+    rd: (await call("POST", "reading/save", { url, title: "Article" })).data.id as string,
+  });
+  const lists = async () => [(await call("GET", "bookmarks")).data.length, (await call("GET", "reading/library")).data.length];
+
+  it("saving a bookmark creates no article and fetches nothing", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch");
+    await call("POST", "bookmarks", { title: "Link", url });
+    expect(await lists()).toEqual([1, 0]);
+    expect(count("articles")).toBe(0);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+  it("deletes each side without touching the other", async () => {
+    ok();
+    let { bkm, rd } = await both();
+    expect((await call("DELETE", `reading/bookmarks/${bkm}`)).status).toBe(404);
+    expect((await call("DELETE", `reading/bookmarks/${rd}`)).status).toBe(200);
+    expect(await lists()).toEqual([1, 0]);
+    ({ rd } = await both());
+    await call("DELETE", `bookmarks/${bkm}`);
+    expect(await lists()).toEqual([1, 1]);
+  });
+  it("edits reading tags only through reading", async () => {
+    ok();
+    const { bkm, rd } = await both();
+    expect((await call("PATCH", `reading/bookmarks/${rd}`, { tags: ["x"] })).status).toBe(200);
+    expect((await call("PATCH", `reading/bookmarks/${bkm}`, { tags: ["x"] })).status).toBe(404);
+    expect((await call("PATCH", `bookmarks/${rd}`, { tags: ["y"] })).status).toBe(404);
+    expect((await call("GET", "reading/library")).data[0].tags_json).toBe('["x"]');
+  });
+  it("shows a failed fetch in the list and succeeds on retry", async () => {
+    const down = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 500 }));
+    const rd = (await call("POST", "reading/save", { url })).data.id;
+    expect((await call("GET", "reading/library")).data[0]).toMatchObject({ id: rd, article_status: "failed" });
+    down.mockRestore(); ok();
+    expect((await call("POST", `reading/bookmarks/${rd}/extract`, {})).status).toBe(200);
+    expect((await call("GET", "reading/library")).data[0]).toMatchObject({ article_status: "ready", article_error: null });
+  });
+  it("keeps highlights and notes across a reload", async () => {
+    ok();
+    const rd = (await call("POST", "reading/save", { url })).data.id;
+    const mark = (await call("POST", `reading/bookmarks/${rd}/highlights`, { quote: "Slow", start_offset: 0, end_offset: 4, color: "green" })).data.id;
+    await call("POST", `reading/bookmarks/${rd}/annotations`, { body: "a note", highlight_id: mark });
+    expect((await call("GET", `reading/marks?bookmark=${rd}`)).data[0]).toMatchObject({ id: mark, color: "green", note: "a note" });
+  });
+  it("opens an old link without allowing changes through it", async () => {
+    ok();
+    const id = await bookmark();
+    db.exec(`INSERT INTO bookmarks (id,user_id,title,url,kind) VALUES ('rd_old','u1','T','${url}','reading')`);
+    expect((await call("GET", "reading/bookmarks/old")).data.bookmark_id).toBe("rd_old");
+    expect((await call("DELETE", "reading/bookmarks/old")).status).toBe(404);
+    expect(id).toBeTruthy();
+  });
+  it("migration 0022 keeps failed reading records and leaves plain bookmarks alone", () => {
+    const old = new DatabaseSync(":memory:");
+    old.exec("PRAGMA foreign_keys = ON");
+    for (const f of files.filter((f) => f < "0021")) old.exec(sql(f));
+    old.exec(`INSERT INTO users (id,email) VALUES ('u1','a@example.test');
+      INSERT INTO bookmarks (id,user_id,title,url) VALUES ('fail','u1','F','https://f.test'),('plain','u1','P','https://p.test');
+      INSERT INTO articles (bookmark_id,user_id,status) VALUES ('fail','u1','failed');`);
+    old.exec(sql("0021_reading_separate_from_bookmarks.sql"));
+    old.exec(sql("0022_reading_keep_failed_saves.sql"));
+    expect(old.prepare("SELECT id,kind FROM bookmarks ORDER BY id").all()).toEqual([
+      { id: "fail", kind: "bookmark" }, { id: "plain", kind: "bookmark" }, { id: "rd_fail", kind: "reading" }]);
+    expect(old.prepare("SELECT bookmark_id FROM articles").all()).toEqual([{ bookmark_id: "rd_fail" }]);
+    expect(old.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   });
 });

@@ -47,6 +47,7 @@ Replies are `{ "data": ... }` or `{ "error": { "code", "message" } }`.
 | `bookmarks/:id/annotations` | GET, POST | `body`, `highlight_id` |
 | `annotations/:id` | PATCH, DELETE | `body` |
 | `folders`, `folders/:id` | GET, POST / PATCH, DELETE | `name`, `sort_order` |
+| `save` | POST | `url`, `title`, `quote`, `prefix`, `suffix` |
 | `tags` | GET | |
 | `usage` | GET | |
 
@@ -87,3 +88,10 @@ Recover into a **new, empty** database so the old one stays untouched:
 Encrypted provider keys stay readable only with the same `SECRETS_KEY`; keep it, and
 `PASSWORD_PEPPER`, somewhere safe outside the backup. For a recent mistake, D1 Time Travel
 (`npx wrangler d1 time-travel restore offorodo-space-db --timestamp=<ISO time>`) is quicker.
+
+## Bookmarks and Reading
+
+Separate lists in one table (`bookmarks.kind`). The `bookmarks/:id` routes above accept Reading entries only.
+
+Edit tags with `PATCH reading/bookmarks/:id` and delete with `DELETE reading/bookmarks/:id`.
+`PATCH /api/v1/bookmarks/:id` accepts bookmarks only.

@@ -10,7 +10,7 @@ export async function readingStats(env: Env, userId: string, offsetMinutes: numb
   const [totals, time, days, finishedDays, months, finishedMonths, completed] = await Promise.all([
     env.DB.prepare(`SELECT COUNT(*) AS saved, COALESCE(SUM(p.finished_at IS NOT NULL),0) AS finished,
       COALESCE(SUM(p.finished_at IS NULL AND p.progress>0),0) AS reading
-      FROM bookmarks b LEFT JOIN reading_progress p ON p.bookmark_id=b.id WHERE b.user_id=? AND b.deleted_at IS NULL`)
+      FROM bookmarks b LEFT JOIN reading_progress p ON p.bookmark_id=b.id WHERE b.user_id=? AND b.kind='reading' AND b.deleted_at IS NULL`)
       .bind(userId).first<{ saved: number; finished: number; reading: number }>(),
     env.DB.prepare("SELECT COALESCE(SUM(active_seconds),0) AS seconds, MIN(started_at) AS since FROM reading_sessions WHERE user_id=? AND active_seconds>0")
       .bind(userId).first<{ seconds: number; since: string | null }>(),
