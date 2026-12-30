@@ -203,3 +203,48 @@ describe("reading data and access", () => {
     expect((await call("GET", `reading/bookmarks/${id}/content`)).status).toBe(403);
   });
 });
+
+describe("extraction", () => {
+  const page = (body: string) => new Response(`<html lang="en"><head><title>T</title></head><body><nav>Menu</nav><article>${body}</article></body></html>`, { headers: { "Content-Type": "text/html" } });
+  const prose = `<p>${"A calm sentence about reading slowly. ".repeat(20)}<a href="javascript:x()">bad</a><img src="/i.png" onerror="x()"></p><script>x()</script>`;
+  const run = (id: string) => call("POST", `reading/bookmarks/${id}/extract`, {});
+
+  it("follows redirects and stores only safe HTML", async () => {
+    const id = await bookmark();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: "/b" } })).mockResolvedValueOnce(page(prose)));
+    expect((await run(id)).status).toBe(200);
+    const stored = [...store.files.values()][0]!;
+    expect(stored).toContain('src="https://example.test/i.png"');
+    expect(stored).not.toMatch(/script|onerror|javascript:|Menu/);
+    vi.unstubAllGlobals();
+  });
+  it("refuses internal redirects and reports blocked pages, then retries", async () => {
+    const id = await bookmark();
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { Location: "http://169.254.169.254/" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(page(prose));
+    vi.stubGlobal("fetch", fetcher);
+    expect((await run(id)).code).toBe("unsafe_url");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect((await run(id)).code).toBe("blocked");
+    expect((await run(id)).data.attempts).toBe(3);
+    vi.unstubAllGlobals();
+  });
+  it("reuses the copy for a duplicate URL", async () => {
+    const first = await bookmark(), second = await bookmark();
+    const fetcher = vi.fn().mockResolvedValueOnce(page(prose));
+    vi.stubGlobal("fetch", fetcher);
+    await run(first);
+    expect((await run(second)).status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+  it("saves like and archive without touching the bookmark", async () => {
+    const id = await bookmark();
+    await call("PATCH", `reading/bookmarks/${id}`, { liked: true });
+    const got = (await call("GET", `reading/bookmarks/${id}`)).data.bookmark;
+    expect(got.liked_at).toBeTruthy();
+    expect(got.archived_at).toBeNull();
+  });
+});
