@@ -91,6 +91,66 @@ async function saveContent(env: Env, userId: string, bookmark: { id: string; url
   return reply(await env.DB.prepare(`SELECT ${ARTICLE_COLS} FROM articles WHERE bookmark_id=?`).bind(bookmark.id).first());
 }
 
+/** Downloads and stores the article behind a Reading entry. A failure keeps any older copy. */
+async function fetchArticle(env: Env, userId: string, bookmark: { id: string; url: string }): Promise<Response> {
+  const one = <T = Record<string, unknown>>(sql: string, ...values: unknown[]) => env.DB.prepare(sql).bind(...values).first<T>();
+  const run = async (sql: string, ...values: unknown[]) => (await env.DB.prepare(sql).bind(...values).run()).meta.changes;
+    if (await hit(env, `extract:${userId}`, 60_000) > EXTRACTIONS_PER_MINUTE) return error("rate_limited", "Too many articles at once. Wait a minute and try again.", 429, { "retry-after": "60" });
+    // One run at a time; a run that died is retryable after a minute.
+    const stale = new Date(Date.now() - 60_000).toISOString();
+    await run("INSERT OR IGNORE INTO articles (bookmark_id,user_id) VALUES (?,?)", bookmark.id, userId);
+    if (!await run("UPDATE articles SET status='extracting', attempts=attempts+1, updated_at=? WHERE bookmark_id=? AND (status<>'extracting' OR updated_at<?)", now(), bookmark.id, stale))
+      return error("extraction_running", "This article is already being fetched.", 409);
+    // A failure keeps any older copy readable.
+    const failed = (code: string, message: string) => run(`UPDATE articles SET status=CASE WHEN blob_pathname IS NULL THEN 'failed' ELSE 'ready' END,
+      error_code=?, error_message=?, updated_at=? WHERE bookmark_id=?`, code, message, now(), bookmark.id);
+    try {
+      // The same link saved twice reuses the stored copy on first open instead of fetching again.
+      const twin = await one<{ blob_pathname: string; title: string; author: string; site_name: string; excerpt: string; language: string; word_count: number }>(
+        `SELECT a.blob_pathname,a.title,a.author,a.site_name,a.excerpt,a.language,a.word_count FROM articles a JOIN bookmarks b ON b.id=a.bookmark_id
+         WHERE a.user_id=? AND b.url=? AND b.id<>? AND b.deleted_at IS NULL AND a.blob_pathname IS NOT NULL AND a.content_format='html'
+         AND NOT EXISTS (SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL) LIMIT 1`, userId, bookmark.url, bookmark.id, bookmark.id);
+      const found = twin ? { ...twin, format: "html", content: await readArticle(env, twin.blob_pathname) } : await extractArticle(bookmark.url);
+      const saved = await saveContent(env, userId, bookmark, found);
+      if (!saved.ok) await failed("not_stored", "The article could not be stored.");
+      else await run("UPDATE articles SET cover_url=? WHERE bookmark_id=?", found.content.match(/<img src="([^"]+)"/)?.[1]?.replace(/&amp;/g, "&") ?? null, bookmark.id);
+      return saved;
+    } catch (e) {
+      const known = e instanceof ExtractError;
+      const code = known ? e.code : (e as StorageError).code ?? "fetch_failed";
+      const message = known ? e.message : "The page could not be fetched or stored. Try again.";
+      await failed(code, message);
+      return error(code, message, 422);
+    }
+}
+
+/** Saves a page to Reading, optionally highlighting the passage the owner had selected. */
+async function saveToReading(env: Env, userId: string, body: Body): Promise<Response> {
+  const url = str(body.url, 2000);
+  if (!url || !/^https?:\/\//i.test(url) || !URL.canParse(url)) return invalid("Only web pages can be saved.");
+  const first = <T>(sql: string, ...values: unknown[]) => env.DB.prepare(sql).bind(...values).first<T>();
+  const found = await first<{ id: string }>("SELECT id FROM bookmarks WHERE user_id=? AND kind='reading' AND url=? AND deleted_at IS NULL", userId, url);
+  const id = found?.id ?? newId("rd");
+  if (!found) {
+    await env.DB.prepare("INSERT INTO bookmarks (id,user_id,title,url,kind,created_at,updated_at) VALUES (?,?,?,?,'reading',?,?)")
+      .bind(id, userId, str(body.title, 200) ?? url.slice(0, 200), url, now(), now()).run();
+  }
+  let article = Boolean(await first("SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL", id));
+  if (!article) article = (await fetchArticle(env, userId, { id, url })).ok;
+
+  // The highlight is kept even if the article could not be fetched; the reader can retry.
+  const quote = str(body.quote, 5000);
+  let highlight: string | null = null;
+  const prefix = typeof body.prefix === "string" ? body.prefix.slice(-60) : "";
+  if (quote && !await first("SELECT 1 FROM highlights WHERE bookmark_id=? AND quote=? AND prefix=?", id, quote, prefix)) {
+    const stored = await first<{ content_sha256: string | null }>("SELECT content_sha256 FROM articles WHERE bookmark_id=?", id);
+    highlight = newId("hlt");
+    await env.DB.prepare("INSERT INTO highlights (id,user_id,bookmark_id,quote,start_offset,end_offset,color,content_sha256,created_at,updated_at,prefix,suffix) VALUES (?,?,?,?,0,?,'yellow',?,?,?,?,?)")
+      .bind(highlight, userId, id, quote, quote.length, stored?.content_sha256 ?? null, now(), now(), prefix, typeof body.suffix === "string" ? body.suffix.slice(0, 60) : "").run();
+  }
+  return reply({ id, created: !found, highlight_id: highlight, article }, found ? 200 : 201);
+}
+
 async function route(request: Request, env: Env, userId: string, parts: string[]): Promise<Response> {
   const method = request.method;
   const [area, itemId, sub] = parts;
@@ -108,23 +168,24 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
   if (area === "stats" && !itemId) return method === "GET" ? reply(await readingStats(env, userId, Number(new URL(request.url).searchParams.get("offset")))) : badMethod();
   if (area === "history" && !itemId) return method === "GET" ? reply(await readingHistory(env, userId, new URL(request.url).searchParams.get("before"))) : badMethod();
   if (area === "usage" && !itemId) return method === "GET" ? reply(await readingUsage(env, userId)) : badMethod();
+  if (area === "save" && !itemId) return method === "POST" ? saveToReading(env, userId, body) : badMethod();
   if ((area === "library" || area === "marks") && !itemId) {
     if (method !== "GET") return badMethod();
     if (area === "library") return reply(await all(`SELECT b.id,b.title,b.url,b.description,b.tags_json,b.folder_id,b.liked_at,b.archived_at,b.created_at,
       a.author,a.cover_url,a.excerpt,a.word_count,p.progress,p.finished_at,p.updated_at AS read_at
       FROM bookmarks b LEFT JOIN articles a ON a.bookmark_id=b.id LEFT JOIN reading_progress p ON p.bookmark_id=b.id
-      WHERE b.user_id=? AND b.deleted_at IS NULL ORDER BY b.created_at DESC LIMIT 5000`, userId));
+      WHERE b.user_id=? AND b.kind='reading' AND b.deleted_at IS NULL ORDER BY b.created_at DESC LIMIT 5000`, userId));
     const only = new URL(request.url).searchParams.get("bookmark");
     return reply(await all(`SELECT h.id,h.bookmark_id,h.quote,h.color,h.start_offset,h.prefix,h.suffix,h.created_at,
       n.id AS note_id,n.body AS note,b.title,b.url,a.author
-      FROM highlights h JOIN bookmarks b ON b.id=h.bookmark_id AND b.deleted_at IS NULL LEFT JOIN articles a ON a.bookmark_id=b.id
+      FROM highlights h JOIN bookmarks b ON b.id=h.bookmark_id AND b.kind='reading' AND b.deleted_at IS NULL LEFT JOIN articles a ON a.bookmark_id=b.id
       LEFT JOIN annotations n ON n.id=(SELECT id FROM annotations WHERE highlight_id=h.id ORDER BY created_at LIMIT 1)
       WHERE h.user_id=?${only ? " AND h.bookmark_id=?" : ""} ORDER BY h.bookmark_id,h.start_offset LIMIT 5000`, ...(only ? [userId, only] : [userId])));
   }
   if (area === "tags" && !itemId) {
     if (method !== "GET") return badMethod();
     return reply(await all(`SELECT t.id, t.name, COUNT(b.id) AS bookmarks FROM tags t
-      JOIN bookmark_tags bt ON bt.tag_id=t.id JOIN bookmarks b ON b.id=bt.bookmark_id AND b.deleted_at IS NULL
+      JOIN bookmark_tags bt ON bt.tag_id=t.id JOIN bookmarks b ON b.id=bt.bookmark_id AND b.kind='reading' AND b.deleted_at IS NULL
       WHERE t.user_id=? GROUP BY t.id ORDER BY t.name`, userId));
   }
 
@@ -174,7 +235,7 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
 
   if (area !== "bookmarks" || !itemId) return missing();
   const bookmark = await one<{ id: string; url: string; folder_id: string | null }>(
-    "SELECT id,url,folder_id FROM bookmarks WHERE id=? AND user_id=? AND deleted_at IS NULL", itemId, userId);
+    "SELECT id,url,folder_id FROM bookmarks WHERE id=? AND user_id=? AND kind='reading' AND deleted_at IS NULL", itemId, userId);
   if (!bookmark) return missing();
 
   if (!sub) {
@@ -199,36 +260,7 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
     });
   }
 
-  if (sub === "extract") {
-    if (method !== "POST") return badMethod();
-    if (await hit(env, `extract:${userId}`, 60_000) > EXTRACTIONS_PER_MINUTE) return error("rate_limited", "Too many articles at once. Wait a minute and try again.", 429, { "retry-after": "60" });
-    // One run at a time; a run that died is retryable after a minute.
-    const stale = new Date(Date.now() - 60_000).toISOString();
-    await run("INSERT OR IGNORE INTO articles (bookmark_id,user_id) VALUES (?,?)", itemId, userId);
-    if (!await run("UPDATE articles SET status='extracting', attempts=attempts+1, updated_at=? WHERE bookmark_id=? AND (status<>'extracting' OR updated_at<?)", now(), itemId, stale))
-      return error("extraction_running", "This article is already being fetched.", 409);
-    // A failure keeps any older copy readable.
-    const failed = (code: string, message: string) => run(`UPDATE articles SET status=CASE WHEN blob_pathname IS NULL THEN 'failed' ELSE 'ready' END,
-      error_code=?, error_message=?, updated_at=? WHERE bookmark_id=?`, code, message, now(), itemId);
-    try {
-      // The same link saved twice reuses the stored copy on first open instead of fetching again.
-      const twin = await one<{ blob_pathname: string; title: string; author: string; site_name: string; excerpt: string; language: string; word_count: number }>(
-        `SELECT a.blob_pathname,a.title,a.author,a.site_name,a.excerpt,a.language,a.word_count FROM articles a JOIN bookmarks b ON b.id=a.bookmark_id
-         WHERE a.user_id=? AND b.url=? AND b.id<>? AND b.deleted_at IS NULL AND a.blob_pathname IS NOT NULL AND a.content_format='html'
-         AND NOT EXISTS (SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL) LIMIT 1`, userId, bookmark.url, itemId, itemId);
-      const found = twin ? { ...twin, format: "html", content: await readArticle(env, twin.blob_pathname) } : await extractArticle(bookmark.url);
-      const saved = await saveContent(env, userId, bookmark, found);
-      if (!saved.ok) await failed("not_stored", "The article could not be stored.");
-      else await run("UPDATE articles SET cover_url=? WHERE bookmark_id=?", found.content.match(/<img src="([^"]+)"/)?.[1]?.replace(/&amp;/g, "&") ?? null, itemId);
-      return saved;
-    } catch (e) {
-      const known = e instanceof ExtractError;
-      const code = known ? e.code : (e as StorageError).code ?? "fetch_failed";
-      const message = known ? e.message : "The page could not be fetched or stored. Try again.";
-      await failed(code, message);
-      return error(code, message, 422);
-    }
-  }
+  if (sub === "extract") return method === "POST" ? fetchArticle(env, userId, bookmark) : badMethod();
 
   if (sub === "content") {
     if (method === "POST") return saveContent(env, userId, bookmark, body);

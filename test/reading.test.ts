@@ -46,7 +46,11 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
   const json = response.status === 204 ? null : (await response.json()) as any;
   return { status: response.status, data: json?.data, code: json?.error?.code, text: JSON.stringify(json), response };
 }
-const bookmark = async (tags: string[] = []) => (await call("POST", "bookmarks", { title: "A page", url: "https://example.test/a", tags })).data.id as string;
+const bookmark = async (tags: string[] = []) => {
+  const id = (await call("POST", "bookmarks", { title: "A page", url: "https://example.test/a", tags })).data.id as string;
+  db.prepare("UPDATE bookmarks SET kind='reading' WHERE id=?").run(id);
+  return id;
+};
 const save = (id: string, content = "<p>Hello</p>") => call("POST", `reading/bookmarks/${id}/content`, { content, title: "Hello", word_count: 1 });
 const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
 const due = () => db.exec("UPDATE blob_deletions SET delete_after='2000-01-01T00:00:00.000Z'");
@@ -87,10 +91,11 @@ describe("migration 0017", () => {
 
 describe("existing bookmark API", () => {
   it("returns the same fields and keeps the tag index in step", async () => {
-    const id = await bookmark(["a", "b"]);
+    const id = (await call("POST", "bookmarks", { title: "A page", url: "https://example.test/a", tags: ["a", "b"] })).data.id;
     const listed = (await call("GET", "bookmarks")).data[0];
     expect(Object.keys(listed)).toEqual(["id", "title", "url", "description", "tags_json", "visibility", "category", "sort_order", "created_at", "updated_at"]);
     await call("PATCH", `bookmarks/${id}`, { tags: ["b", "c"] });
+    db.prepare("UPDATE bookmarks SET kind='reading' WHERE id=?").run(id);
     expect((await call("GET", "reading/tags")).data.map((t: any) => t.name)).toEqual(["b", "c"]);
   });
 });
@@ -296,5 +301,43 @@ describe("statistics, caching and limits", () => {
     expect(last).toBe(429);
     cookie = "";
     expect((await call("GET", "reading/stats")).status).toBe(401);
+  });
+});
+
+describe("Reading is separate from Bookmarks", () => {
+  const page = "<html><body><article><h1>T</h1><p>" + "Slow reading rewards attention. ".repeat(30) + "</p></article></body></html>";
+  it("saves and highlights without touching bookmarks, once per page", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(page, { headers: { "Content-Type": "text/html" } }));
+    const body = { url: "https://example.test/post", title: "T", quote: "Slow reading", prefix: "", suffix: " rewards" };
+    const first = await call("POST", "reading/save", body);
+    expect(first.data).toMatchObject({ created: true, article: true });
+    expect((await call("POST", "reading/save", body)).data).toMatchObject({ id: first.data.id, created: false, highlight_id: null });
+    expect((await call("GET", "bookmarks")).data).toEqual([]);
+    expect((await call("GET", "reading/library")).data).toHaveLength(1);
+    expect((await call("GET", "reading/marks")).data).toHaveLength(1);
+    await call("POST", "bookmarks", { title: "Link", url: body.url });
+    expect((await call("GET", "bookmarks")).data).toHaveLength(1);
+    expect((await call("GET", "reading/library")).data).toHaveLength(1);
+  });
+  it("keeps the entry and highlight when the page cannot be fetched", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 403 }));
+    const saved = await call("POST", "reading/save", { url: "https://example.test/x", quote: "words" });
+    expect(saved.data).toMatchObject({ created: true, article: false });
+    expect(saved.data.highlight_id).toBeTruthy();
+    expect((await call("POST", "reading/save", { url: "javascript:alert(1)" })).status).toBe(422);
+  });
+  it("migration moves what was read and leaves bookmarks in place", () => {
+    const old = new DatabaseSync(":memory:");
+    old.exec("PRAGMA foreign_keys = ON");
+    for (const f of files.filter((f) => f < "0021")) old.exec(sql(f));
+    old.exec(`INSERT INTO users (id,email) VALUES ('u1','a@example.test');
+      INSERT INTO bookmarks (id,user_id,title,url) VALUES ('read','u1','R','https://r.test'),('plain','u1','P','https://p.test');
+      INSERT INTO articles (bookmark_id,user_id,blob_pathname) VALUES ('read','u1','articles/read/1.txt');
+      INSERT INTO highlights (id,user_id,bookmark_id,quote,start_offset,end_offset,created_at,updated_at) VALUES ('h','u1','read','q',0,1,'t','t');`);
+    old.exec(sql("0021_reading_separate_from_bookmarks.sql"));
+    expect(old.prepare("SELECT id,kind FROM bookmarks ORDER BY id").all()).toEqual([
+      { id: "plain", kind: "bookmark" }, { id: "rd_read", kind: "reading" }, { id: "read", kind: "bookmark" }]);
+    for (const t of ["articles", "highlights"]) expect(old.prepare(`SELECT bookmark_id FROM ${t}`).get()).toEqual({ bookmark_id: "rd_read" });
+    expect(old.prepare("SELECT COUNT(*) AS n FROM blob_deletions").get()).toEqual({ n: 0 });
   });
 });
