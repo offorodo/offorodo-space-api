@@ -5,7 +5,7 @@
 //   node scripts/backup.mjs restore <dir>      (re-uploads the files; restore D1 with wrangler first)
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -35,6 +35,8 @@ if (command === "create") {
   const sqlFile = join(dir, "d1.sql");
   if (flag("--sql")) copyFileSync(flag("--sql"), sqlFile);
   else if (spawnSync("npx", ["wrangler", "d1", "export", "offorodo-space-db", "--remote", "--output", sqlFile], { stdio: "inherit", shell: process.platform === "win32" }).status !== 0) die("D1 export failed.");
+  // The export holds the password hash and session records.
+  chmodSync(sqlFile, 0o600);
   const sql = readFileSync(sqlFile);
   const files = [], missing = [];
   for (const item of wanted(open(sql.toString()))) {

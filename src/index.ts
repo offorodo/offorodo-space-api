@@ -106,6 +106,22 @@ export async function bodyJson(request: Request): Promise<Record<string, unknown
     return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
   } catch { return null; }
 }
+/** Proxied sign-ins arrive from the frontend's address. Its server vouches for the visitor's with FILE_KEY. */
+function clientIp(request: Request, env: Env): string {
+  const vouched = env.FILE_KEY && request.headers.get("x-proxy-key") === env.FILE_KEY && request.headers.get("x-client-ip");
+  return vouched || request.headers.get("CF-Connecting-IP") || "unknown";
+}
+async function loginFailed(env: Env, username: string, ip: string, reason: string) {
+  await env.DB.prepare("INSERT INTO audit_events (id,user_id,action,metadata_json) VALUES (?,NULL,?,?)").bind(id("evt"), "auth.login_failed", JSON.stringify({ username_hash: await sha256(username.toLowerCase()), ip_hash: await sha256(`${env.PASSWORD_PEPPER}:${ip}`), reason })).run();
+}
+/** Signed-out traffic writes to these, so old rows are cleared to keep the database from filling. */
+async function pruneSignInNoise(env: Env) {
+  const now = new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM login_attempts WHERE window_started_at < ? AND (locked_until IS NULL OR locked_until < ?)").bind(new Date(Date.now() - 86400_000).toISOString(), now),
+    env.DB.prepare("DELETE FROM audit_events WHERE user_id IS NULL AND action IN ('auth.login_failed','infrastructure.request_denied') AND datetime(created_at) < datetime('now','-30 days')"),
+  ]);
+}
 export async function currentSession(request: Request, env: Env) {
   const token = getCookie(request, COOKIE);
   if (!token) return null;
@@ -190,6 +206,7 @@ async function publicConfig(env: Env, config: Record<string, unknown>) {
 
 const app = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
+    if (new Date().getUTCMinutes() === 0) await pruneSignInNoise(env).catch(() => {});
     // One request at most; a failure must not hold up the work below.
     await purgeBlobs(env).catch(() => 0);
     // Both call providers, and one run only has room for one of them.
@@ -243,15 +260,19 @@ const app = {
         response = error("server_not_configured", "Authentication is not configured.", 503);
       } else if (!origin || !allowed.includes(origin)) {
         response = error("origin_not_allowed", "This request origin is not allowed.", 403);
+      } else if (await hit(env, `login-ip:${clientIp(request, env)}`, 15 * 60_000) > 30) {
+        // Per address across all usernames. A flood writes no further rows, only one note that it began.
+        const ip = clientIp(request, env);
+        if (await hit(env, `login-flood:${ip}`, 15 * 60_000) === 1) await loginFailed(env, username, ip, "rate_limited");
+        response = error("rate_limited", "Too many attempts. Try again later.", 429, { "retry-after": "60" });
       } else {
-        const user = await env.DB.prepare("SELECT id, username, role, password_hash FROM users WHERE username = ? COLLATE NOCASE AND status = 'active'").bind(username).first<{id:string;username:string;role:string;password_hash:string|null}>();
-        const key = await sha256(`${env.PASSWORD_PEPPER}:${username.toLowerCase()}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`);
+        const ip = clientIp(request, env);
+        const user = await env.DB.prepare("SELECT id, username, role, password_hash FROM users WHERE username = ? COLLATE NOCASE AND status = 'active' AND role = 'owner'").bind(username).first<{id:string;username:string;role:string;password_hash:string|null}>();
+        const key = await sha256(`${env.PASSWORD_PEPPER}:${username.toLowerCase()}:${ip}`);
         const attempt = await env.DB.prepare("SELECT failures, locked_until FROM login_attempts WHERE key = ?").bind(key).first<{failures:number;locked_until:string|null}>();
         const locked = !!attempt?.locked_until && attempt.locked_until > new Date().toISOString();
-        const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
-        // Per address across all usernames, and per username and address even when sent in parallel.
-        const flooded = await hit(env, `login-ip:${ip}`, 15 * 60_000) > 30 || await hit(env, `login-try:${key}`, 15 * 60_000) > 10;
-        const locked2 = locked || flooded;
+        // Per username and address, even when sent in parallel.
+        const locked2 = locked || await hit(env, `login-try:${key}`, 15 * 60_000) > 10;
         const valid = locked2 ? false : await verifyPassword(password, user?.password_hash ?? null, env.PASSWORD_PEPPER);
         if (locked2 || !user || !valid) {
           if (!locked2) {
@@ -261,7 +282,7 @@ const app = {
               VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET failures = excluded.failures,
               locked_until = excluded.locked_until`).bind(key, failures, new Date().toISOString(), lockMs ? new Date(Date.now() + lockMs).toISOString() : null).run();
           }
-          await env.DB.prepare("INSERT INTO audit_events (id,user_id,action,metadata_json) VALUES (?,NULL,?,?)").bind(id("evt"), "auth.login_failed", JSON.stringify({ username_hash: await sha256(username.toLowerCase()), ip_hash: await sha256(`${env.PASSWORD_PEPPER}:${request.headers.get("CF-Connecting-IP") ?? "unknown"}`), reason: locked2 ? "rate_limited" : "invalid_credentials" })).run();
+          await loginFailed(env, username, ip, locked2 ? "rate_limited" : "invalid_credentials");
           response = error(locked2 ? "rate_limited" : "invalid_credentials", locked2 ? "Too many attempts. Try again later." : "Invalid username or password.", locked2 ? 429 : 401, locked2 ? { "retry-after": "60" } : {});
         } else {
           await env.DB.prepare("DELETE FROM login_attempts WHERE key = ?").bind(key).run();

@@ -8,3 +8,4 @@ worker-configuration.d.ts
 coverage/
 dist/
 backups/
+bootstrap-owner.sql

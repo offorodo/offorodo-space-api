@@ -112,7 +112,7 @@ Connect with an API key from deplexo.com/api-keys: `app:read` to list apps, plus
 
 Apply `0016_reader_marks.sql` before deploying (highlights and saved reading places on notes).
 
-Optional: set the secret `FILE_KEY` here (`npx wrangler secret put FILE_KEY`) and the same value as `FILE_KEY` on the frontend, set on the frontend first. Public replies then never contain a file's storage path except to the frontend server.
+Optional: set the secret `FILE_KEY` here (`npx wrangler secret put FILE_KEY`) and the same value as `FILE_KEY` on the frontend, set on the frontend first. Public replies then never contain a file's storage path except to the frontend server. The frontend also uses it to pass each visitor's address to sign-in rate limiting, so strangers' failed attempts do not lock you out.
 
 ## Reading library
 
