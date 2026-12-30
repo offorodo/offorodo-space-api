@@ -5,6 +5,8 @@ import { ownerRoutes, recordActivity } from "./owner";
 import { hit } from "./security";
 import { libraryRoutes } from "./library";
 import { readerRoutes } from "./reader";
+import { readingRoutes } from "./reading";
+import { purgeBlobs } from "./blob";
 
 export interface Env {
   DB: D1Database;
@@ -18,6 +20,9 @@ export interface Env {
   /** Shared with the frontend; when set, only it can read storage paths. */
   FILE_KEY?: string;
   SECRETS_KEY_PREVIOUS?: string;
+  /** Secret. Read-write token of the private Blob store that holds article bodies. */
+  BLOB_READ_WRITE_TOKEN?: string;
+  ARTICLE_STORAGE_LIMIT_BYTES?: string;
 }
 
 const API_VERSION = "v1";
@@ -185,6 +190,8 @@ async function publicConfig(env: Env, config: Record<string, unknown>) {
 
 const app = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
+    // One request at most; a failure must not hold up the work below.
+    await purgeBlobs(env).catch(() => 0);
     // Both call providers, and one run only has room for one of them.
     const advanced = await advanceOperations(env).catch(() => 0);
     if (!advanced) await syncStalest(env);
@@ -205,6 +212,13 @@ const app = {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
     let response: Response;
+    const reading = await readingRoutes(request, env, url);
+    if (reading) {
+      const headers = new Headers(reading.headers);
+      cors.forEach((value, key) => headers.set(key, value));
+      headers.set("x-api-version", "1");
+      return new Response(reading.body, { status: reading.status, headers });
+    }
     const library = await libraryRoutes(request, env, url);
     if (library) return library;
     const reader = await readerRoutes(request, env, url);

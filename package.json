@@ -20,5 +20,8 @@
   },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.1"
   }
 }

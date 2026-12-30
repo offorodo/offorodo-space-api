@@ -1,3 +1,8 @@
 # Local-only development values. Never commit real credentials.
 PASSWORD_PEPPER=replace-with-a-random-secret-at-least-32-characters
 ALLOWED_ORIGINS=http://localhost:3000
+
+# Read-write token of the private Vercel Blob store (article bodies). Secret.
+BLOB_READ_WRITE_TOKEN=
+# Optional. Cap on stored article bytes; default 500000000.
+ARTICLE_STORAGE_LIMIT_BYTES=
