@@ -257,3 +257,44 @@ describe("extraction", () => {
     expect(got.archived_at).toBeNull();
   });
 });
+
+describe("statistics, caching and limits", () => {
+  it("counts only recorded reading, in the caller's time zone", async () => {
+    const a = await bookmark(); await bookmark();
+    const empty = (await call("GET", "reading/stats?offset=345")).data;
+    expect(empty.totals).toMatchObject({ saved: 2, unread: 2, reading: 0, finished: 0, seconds: 0, measured_since: null });
+    expect(empty.days).toEqual([]);
+    await call("PATCH", `reading/bookmarks/${a}/progress`, { progress: 1 });
+    const session = (await call("POST", `reading/bookmarks/${a}/sessions`, {})).data.id;
+    // Claimed time cannot outrun the clock.
+    await call("PATCH", `reading/sessions/${session}`, { active_seconds: 9999 });
+    const stats = (await call("GET", "reading/stats?offset=345")).data;
+    expect(stats.totals).toMatchObject({ unread: 1, finished: 1 });
+    expect(stats.totals.seconds).toBeLessThanOrEqual(61);
+    expect(stats.days[0].day).toBe(new Date(Date.now() + 345 * 60_000).toISOString().slice(0, 10));
+    expect(stats.completed).toHaveLength(1);
+    expect((await call("GET", "reading/history")).data).toMatchObject({ next: null, items: [{ bookmark_id: a }] });
+  });
+  it("answers an unchanged article without reading Blob", async () => {
+    const id = await bookmark();
+    await save(id);
+    const first = await call("GET", `reading/bookmarks/${id}/content`);
+    const tag = first.response.headers.get("etag")!;
+    store.down = true;
+    const again = await worker.fetch(new Request(`https://api.example.test/api/v1/reading/bookmarks/${id}/content`, { headers: { Cookie: cookie, "If-None-Match": tag } }), env);
+    expect(again.status).toBe(304);
+    const signedOut = await worker.fetch(new Request(`https://api.example.test/api/v1/reading/bookmarks/${id}/content`, { headers: { "If-None-Match": tag } }), env);
+    expect(signedOut.status).toBe(401);
+    expect((await call("GET", "reading/library")).data).toHaveLength(1);
+  });
+  it("rate limits extraction and keeps statistics private", async () => {
+    const id = await bookmark();
+    db.exec("DELETE FROM login_attempts");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 403 }));
+    let last = 0;
+    for (let i = 0; i < 21; i++) last = (await call("POST", `reading/bookmarks/${id}/extract`, {})).status;
+    expect(last).toBe(429);
+    cookie = "";
+    expect((await call("GET", "reading/stats")).status).toBe(401);
+  });
+});

@@ -1,10 +1,14 @@
 /** Private reading library on top of bookmarks. Owner only; there is no public form. */
 import { currentSession, requireMutation, id as newId, json, error, sha256, type Env } from "./index";
+import { readingHistory, readingStats } from "./stats";
+import { hit } from "./security";
 import { extractArticle, ExtractError } from "./extract";
 import { deleteBlobs, newPathname, purgeBlobs, putArticle, readArticle, StorageError } from "./blob";
 
 export const MAX_CONTENT_BYTES = 2_000_000;
 const DEFAULT_LIMIT_BYTES = 500_000_000;
+const D1_FREE_BYTES = 500_000_000;
+const EXTRACTIONS_PER_MINUTE = 20;
 const COLORS = ["yellow", "green", "blue", "pink"];
 const ARTICLE_COLS = "status,attempts,error_code,error_message,source_url,title,author,site_name,excerpt,language,word_count,content_format,content_bytes,content_sha256,extracted_at,updated_at";
 const HIGHLIGHT_COLS = "id,bookmark_id,quote,start_offset,end_offset,color,content_sha256,created_at,updated_at";
@@ -37,9 +41,12 @@ export async function readingUsage(env: Env, userId: string) {
   const row = await env.DB.prepare(`SELECT COALESCE(SUM(content_bytes),0) AS used, COUNT(blob_pathname) AS stored,
     COALESCE(SUM(status='pending'),0) AS pending, COALESCE(SUM(status='extracting'),0) AS extracting,
     COALESCE(SUM(status='failed'),0) AS failed FROM articles WHERE user_id=?`).bind(userId).first<{ used: number; stored: number; pending: number; extracting: number; failed: number }>();
-  const queue = await env.DB.prepare("SELECT COUNT(*) AS waiting, COALESCE(SUM(attempts>0),0) AS failing FROM blob_deletions").first<Record<string, number>>();
+  const result = await env.DB.prepare("SELECT COUNT(*) AS waiting, COALESCE(SUM(attempts>0),0) AS failing FROM blob_deletions").all<Record<string, number>>();
+  const queue = result.results[0];
+  // D1 reports the database size with every query; absent in some local runtimes.
+  const database = (result.meta as { size_after?: number } | undefined)?.size_after ?? null;
   const limit = Number(env.ARTICLE_STORAGE_LIMIT_BYTES) || DEFAULT_LIMIT_BYTES;
-  return { ...row!, limit, configured: Boolean(env.BLOB_READ_WRITE_TOKEN), deletions_waiting: queue!.waiting, deletions_failing: queue!.failing };
+  return { ...row!, limit, configured: Boolean(env.BLOB_READ_WRITE_TOKEN), deletions_waiting: queue!.waiting, deletions_failing: queue!.failing, database_used: database, database_limit: D1_FREE_BYTES };
 }
 
 async function saveContent(env: Env, userId: string, bookmark: { id: string; url: string }, body: Body) {
@@ -98,6 +105,8 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
   const run = async (sql: string, ...values: unknown[]) => (await env.DB.prepare(sql).bind(...values).run()).meta.changes;
   const done = (changes: number) => changes ? reply({ id: itemId }) : missing();
 
+  if (area === "stats" && !itemId) return method === "GET" ? reply(await readingStats(env, userId, Number(new URL(request.url).searchParams.get("offset")))) : badMethod();
+  if (area === "history" && !itemId) return method === "GET" ? reply(await readingHistory(env, userId, new URL(request.url).searchParams.get("before"))) : badMethod();
   if (area === "usage" && !itemId) return method === "GET" ? reply(await readingUsage(env, userId)) : badMethod();
   if ((area === "library" || area === "marks") && !itemId) {
     if (method !== "GET") return badMethod();
@@ -105,11 +114,12 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
       a.author,a.cover_url,a.excerpt,a.word_count,p.progress,p.finished_at,p.updated_at AS read_at
       FROM bookmarks b LEFT JOIN articles a ON a.bookmark_id=b.id LEFT JOIN reading_progress p ON p.bookmark_id=b.id
       WHERE b.user_id=? AND b.deleted_at IS NULL ORDER BY b.created_at DESC LIMIT 5000`, userId));
+    const only = new URL(request.url).searchParams.get("bookmark");
     return reply(await all(`SELECT h.id,h.bookmark_id,h.quote,h.color,h.start_offset,h.prefix,h.suffix,h.created_at,
       n.id AS note_id,n.body AS note,b.title,b.url,a.author
       FROM highlights h JOIN bookmarks b ON b.id=h.bookmark_id AND b.deleted_at IS NULL LEFT JOIN articles a ON a.bookmark_id=b.id
       LEFT JOIN annotations n ON n.id=(SELECT id FROM annotations WHERE highlight_id=h.id ORDER BY created_at LIMIT 1)
-      WHERE h.user_id=? ORDER BY h.bookmark_id,h.start_offset LIMIT 5000`, userId));
+      WHERE h.user_id=?${only ? " AND h.bookmark_id=?" : ""} ORDER BY h.bookmark_id,h.start_offset LIMIT 5000`, ...(only ? [userId, only] : [userId])));
   }
   if (area === "tags" && !itemId) {
     if (method !== "GET") return badMethod();
@@ -143,8 +153,9 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
     if (method !== "PATCH") return badMethod();
     const seconds = int(body.active_seconds);
     if (seconds === null && body.ended !== true) return invalid("Send active_seconds or ended.");
-    // Time only goes up, so a late or repeated heartbeat cannot undo reading.
-    return done(await run(`UPDATE reading_sessions SET active_seconds=MAX(active_seconds,?), ended_at=COALESCE(ended_at,?) WHERE id=? AND ${LIVE}`,
+    // Time only goes up, so a late or repeated heartbeat cannot undo reading. It also
+    // cannot exceed the time since the session began (plus a minute of slack).
+    return done(await run(`UPDATE reading_sessions SET active_seconds=MAX(active_seconds,MIN(?,CAST((julianday('now')-julianday(started_at))*86400 AS INTEGER)+60)), ended_at=COALESCE(ended_at,?) WHERE id=? AND ${LIVE}`,
       Math.min(seconds ?? 0, 86_400), body.ended === true ? now() : null, itemId, userId));
   }
   if (area === "highlights" && itemId && !sub) {
@@ -190,6 +201,7 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
 
   if (sub === "extract") {
     if (method !== "POST") return badMethod();
+    if (await hit(env, `extract:${userId}`, 60_000) > EXTRACTIONS_PER_MINUTE) return error("rate_limited", "Too many articles at once. Wait a minute and try again.", 429, { "retry-after": "60" });
     // One run at a time; a run that died is retryable after a minute.
     const stale = new Date(Date.now() - 60_000).toISOString();
     await run("INSERT OR IGNORE INTO articles (bookmark_id,user_id) VALUES (?,?)", itemId, userId);
@@ -229,11 +241,14 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
       return reply({ id: itemId });
     }
     if (method !== "GET") return badMethod();
-    const article = await one<{ blob_pathname: string | null; content_format: string; content_sha256: string }>(
-      "SELECT blob_pathname,content_format,content_sha256 FROM articles WHERE bookmark_id=?", itemId);
+    const article = await one<{ blob_pathname: string | null; content_format: string; content_sha256: string; error_code: string | null }>(
+      "SELECT blob_pathname,content_format,content_sha256,error_code FROM articles WHERE bookmark_id=?", itemId);
     if (!article?.blob_pathname) return missing();
+    // The browser revalidates every time (session checked above); an unchanged body costs no Blob download.
+    const cache = { etag: `"${article.content_sha256}"`, "cache-control": "private, no-cache" };
+    if (article.error_code !== "content_missing" && request.headers.get("If-None-Match")?.includes(cache.etag)) return new Response(null, { status: 304, headers: cache });
     try {
-      return reply({ format: article.content_format, sha256: article.content_sha256, content: await readArticle(env, article.blob_pathname) });
+      return json({ data: { format: article.content_format, sha256: article.content_sha256, content: await readArticle(env, article.blob_pathname) } }, 200, cache);
     } catch (e) {
       // D1 says there is a file and Blob says there is not: record it so it can be extracted again.
       if (e instanceof StorageError && e.code === "content_missing") {

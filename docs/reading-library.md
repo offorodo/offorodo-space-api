@@ -58,3 +58,32 @@ Replies are `{ "data": ... }` or `{ "error": { "code", "message" } }`.
   queue the Blob files in `blob_deletions`; the cron deletes them and retries failures.
 - Tags: `bookmarks.tags_json` is authoritative; `tags` and `bookmark_tags` are trigger-maintained.
 - A highlight keeps the `content_sha256` it was made on, so moved offsets can be detected.
+
+## Statistics
+
+`GET stats?offset=<minutes east of UTC>` and `GET history?before=<cursor>`. `marks?bookmark=<id>`
+narrows highlights to one article. Time is only what sessions recorded; nothing is backfilled.
+`usage` also reports `database_used` against the D1 free limit.
+
+## Backup and recovery
+
+A backup holds password hashes, encrypted keys and every article. Keep it private and out of Git.
+
+```bash
+export BLOB_READ_WRITE_TOKEN=...   # from Vercel
+npm run backup -- create backups/$(date +%F)          # add: --reuse backups/<older> to download less
+npm run backup -- verify backups/$(date +%F)
+```
+
+Each download counts toward Blob transfer and operation limits.
+
+Recover into a **new, empty** database so the old one stays untouched:
+
+1. `npx wrangler d1 create offorodo-space-db-restore`
+2. `npx wrangler d1 execute offorodo-space-db-restore --remote --file backups/<date>/d1.sql`
+3. `npm run backup -- restore backups/<date>`
+4. Put the new name and `database_id` in `wrangler.jsonc`, then `npx wrangler deploy`.
+
+Encrypted provider keys stay readable only with the same `SECRETS_KEY`; keep it, and
+`PASSWORD_PEPPER`, somewhere safe outside the backup. For a recent mistake, D1 Time Travel
+(`npx wrangler d1 time-travel restore offorodo-space-db --timestamp=<ISO time>`) is quicker.

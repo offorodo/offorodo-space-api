@@ -7,7 +7,8 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "backup": "node scripts/backup.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261217.1",

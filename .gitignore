@@ -7,3 +7,4 @@ node_modules/
 worker-configuration.d.ts
 coverage/
 dist/
+backups/
