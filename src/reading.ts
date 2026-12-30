@@ -153,7 +153,8 @@ async function saveToReading(env: Env, userId: string, body: Body): Promise<Resp
 
 async function route(request: Request, env: Env, userId: string, parts: string[]): Promise<Response> {
   const method = request.method;
-  const [area, itemId, sub] = parts;
+  const [area, requestedId, sub] = parts;
+  let itemId = requestedId;
   let body: Body = {};
   if (method === "POST" || method === "PATCH") {
     const read = await readBody(request);
@@ -172,7 +173,7 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
   if ((area === "library" || area === "marks") && !itemId) {
     if (method !== "GET") return badMethod();
     if (area === "library") return reply(await all(`SELECT b.id,b.title,b.url,b.description,b.tags_json,b.folder_id,b.liked_at,b.archived_at,b.created_at,
-      a.author,a.cover_url,a.excerpt,a.word_count,p.progress,p.finished_at,p.updated_at AS read_at
+      a.author,a.cover_url,a.excerpt,a.word_count,a.status AS article_status,a.error_message AS article_error,p.progress,p.finished_at,p.updated_at AS read_at
       FROM bookmarks b LEFT JOIN articles a ON a.bookmark_id=b.id LEFT JOIN reading_progress p ON p.bookmark_id=b.id
       WHERE b.user_id=? AND b.kind='reading' AND b.deleted_at IS NULL ORDER BY b.created_at DESC LIMIT 5000`, userId));
     const only = new URL(request.url).searchParams.get("bookmark");
@@ -234,11 +235,23 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
   }
 
   if (area !== "bookmarks" || !itemId) return missing();
-  const bookmark = await one<{ id: string; url: string; folder_id: string | null }>(
-    "SELECT id,url,folder_id FROM bookmarks WHERE id=? AND user_id=? AND kind='reading' AND deleted_at IS NULL", itemId, userId);
+  const entry = (id: string) => one<{ id: string; url: string; folder_id: string | null }>(
+    "SELECT id,url,folder_id FROM bookmarks WHERE id=? AND user_id=? AND kind='reading' AND deleted_at IS NULL", id, userId);
+  let bookmark = await entry(itemId);
+  // Links made before the split carry the old id. Reading only: changes need the Reading id.
+  if (!bookmark && method === "GET" && !sub) bookmark = await entry(`rd_${itemId}`);
   if (!bookmark) return missing();
+  itemId = bookmark.id;
 
   if (!sub) {
+    // Soft delete, so the entry can be restored from Trash. Bookmarks are never touched.
+    if (method === "DELETE") return done(await run("UPDATE bookmarks SET deleted_at=?, updated_at=? WHERE id=?", now(), now(), itemId));
+    if (method === "PATCH" && "tags" in body) {
+      const tags = body.tags;
+      if (!Array.isArray(tags) || tags.length > 50 || !tags.every((t) => typeof t === "string" && t.trim() && t.length <= 60)) return invalid("Send up to 50 short tags.");
+      await run("UPDATE bookmarks SET tags_json=?, updated_at=? WHERE id=?", JSON.stringify(tags), now(), itemId);
+      return reply({ id: itemId });
+    }
     if (method === "PATCH" && ("liked" in body || "archived" in body)) {
       for (const [key, column] of [["liked", "liked_at"], ["archived", "archived_at"]] as const) {
         if (typeof body[key] === "boolean") await run(`UPDATE bookmarks SET ${column}=? WHERE id=?`, body[key] ? now() : null, itemId);

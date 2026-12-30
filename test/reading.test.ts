@@ -341,3 +341,77 @@ describe("Reading is separate from Bookmarks", () => {
     expect(old.prepare("SELECT COUNT(*) AS n FROM blob_deletions").get()).toEqual({ n: 0 });
   });
 });
+
+describe("independence, delete and retry", () => {
+  const url = "https://example.test/same";
+  const html = "<html><body><article><h1>T</h1><p>" + "Slow reading rewards attention. ".repeat(30) + "</p></article></body></html>";
+  const ok = () => vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(html, { headers: { "Content-Type": "text/html" } }));
+  const both = async () => ({
+    bkm: (await call("POST", "bookmarks", { title: "Link", url })).data.id as string,
+    rd: (await call("POST", "reading/save", { url, title: "Article" })).data.id as string,
+  });
+  const lists = async () => [(await call("GET", "bookmarks")).data.length, (await call("GET", "reading/library")).data.length];
+
+  it("saving a bookmark creates no article and fetches nothing", async () => {
+    const fetched = vi.spyOn(globalThis, "fetch");
+    await call("POST", "bookmarks", { title: "Link", url });
+    expect(await lists()).toEqual([1, 0]);
+    expect(count("articles")).toBe(0);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+  it("deletes each side without touching the other", async () => {
+    ok();
+    let { bkm, rd } = await both();
+    expect((await call("DELETE", `reading/bookmarks/${bkm}`)).status).toBe(404);
+    expect((await call("DELETE", `reading/bookmarks/${rd}`)).status).toBe(200);
+    expect(await lists()).toEqual([1, 0]);
+    ({ rd } = await both());
+    await call("DELETE", `bookmarks/${bkm}`);
+    expect(await lists()).toEqual([1, 1]);
+  });
+  it("edits reading tags only through reading", async () => {
+    ok();
+    const { bkm, rd } = await both();
+    expect((await call("PATCH", `reading/bookmarks/${rd}`, { tags: ["x"] })).status).toBe(200);
+    expect((await call("PATCH", `reading/bookmarks/${bkm}`, { tags: ["x"] })).status).toBe(404);
+    expect((await call("PATCH", `bookmarks/${rd}`, { tags: ["y"] })).status).toBe(404);
+    expect((await call("GET", "reading/library")).data[0].tags_json).toBe('["x"]');
+  });
+  it("shows a failed fetch in the list and succeeds on retry", async () => {
+    const down = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 500 }));
+    const rd = (await call("POST", "reading/save", { url })).data.id;
+    expect((await call("GET", "reading/library")).data[0]).toMatchObject({ id: rd, article_status: "failed" });
+    down.mockRestore(); ok();
+    expect((await call("POST", `reading/bookmarks/${rd}/extract`, {})).status).toBe(200);
+    expect((await call("GET", "reading/library")).data[0]).toMatchObject({ article_status: "ready", article_error: null });
+  });
+  it("keeps highlights and notes across a reload", async () => {
+    ok();
+    const rd = (await call("POST", "reading/save", { url })).data.id;
+    const mark = (await call("POST", `reading/bookmarks/${rd}/highlights`, { quote: "Slow", start_offset: 0, end_offset: 4, color: "green" })).data.id;
+    await call("POST", `reading/bookmarks/${rd}/annotations`, { body: "a note", highlight_id: mark });
+    expect((await call("GET", `reading/marks?bookmark=${rd}`)).data[0]).toMatchObject({ id: mark, color: "green", note: "a note" });
+  });
+  it("opens an old link without allowing changes through it", async () => {
+    ok();
+    const id = await bookmark();
+    db.exec(`INSERT INTO bookmarks (id,user_id,title,url,kind) VALUES ('rd_old','u1','T','${url}','reading')`);
+    expect((await call("GET", "reading/bookmarks/old")).data.bookmark_id).toBe("rd_old");
+    expect((await call("DELETE", "reading/bookmarks/old")).status).toBe(404);
+    expect(id).toBeTruthy();
+  });
+  it("migration 0022 keeps failed reading records and leaves plain bookmarks alone", () => {
+    const old = new DatabaseSync(":memory:");
+    old.exec("PRAGMA foreign_keys = ON");
+    for (const f of files.filter((f) => f < "0021")) old.exec(sql(f));
+    old.exec(`INSERT INTO users (id,email) VALUES ('u1','a@example.test');
+      INSERT INTO bookmarks (id,user_id,title,url) VALUES ('fail','u1','F','https://f.test'),('plain','u1','P','https://p.test');
+      INSERT INTO articles (bookmark_id,user_id,status) VALUES ('fail','u1','failed');`);
+    old.exec(sql("0021_reading_separate_from_bookmarks.sql"));
+    old.exec(sql("0022_reading_keep_failed_saves.sql"));
+    expect(old.prepare("SELECT id,kind FROM bookmarks ORDER BY id").all()).toEqual([
+      { id: "fail", kind: "bookmark" }, { id: "plain", kind: "bookmark" }, { id: "rd_fail", kind: "reading" }]);
+    expect(old.prepare("SELECT bookmark_id FROM articles").all()).toEqual([{ bookmark_id: "rd_fail" }]);
+    expect(old.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+  });
+});

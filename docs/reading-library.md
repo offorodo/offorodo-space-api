@@ -92,3 +92,6 @@ Encrypted provider keys stay readable only with the same `SECRETS_KEY`; keep it,
 ## Bookmarks and Reading
 
 Separate lists in one table (`bookmarks.kind`). The `bookmarks/:id` routes above accept Reading entries only.
+
+Edit tags with `PATCH reading/bookmarks/:id` and delete with `DELETE reading/bookmarks/:id`.
+`PATCH /api/v1/bookmarks/:id` accepts bookmarks only.

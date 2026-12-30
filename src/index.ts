@@ -518,7 +518,7 @@ const app = {
         if (checked.response) response = checked.response;
         else {
           const bookmarkId = url.pathname.slice("/api/v1/bookmarks/".length);
-          const existing = await env.DB.prepare("SELECT * FROM bookmarks WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(bookmarkId, checked.session.user_id).first<Record<string, unknown>>();
+          const existing = await env.DB.prepare("SELECT * FROM bookmarks WHERE id=? AND user_id=? AND kind='bookmark' AND deleted_at IS NULL").bind(bookmarkId, checked.session.user_id).first<Record<string, unknown>>();
           const body = await bodyJson(request);
           if (!existing) response = error("not_found", "Bookmark not found.", 404);
           else if (!body) response = error("validation_failed", "A JSON object is required.", 422);
@@ -546,6 +546,7 @@ const app = {
         else {
           const bookmarkId = url.pathname.slice("/api/v1/bookmarks/".length);
           const now = new Date().toISOString();
+          // Matches one row by its own id. Extension 2.4.0 also undoes Reading saves through this route.
           const result = await env.DB.prepare("UPDATE bookmarks SET deleted_at=?,updated_at=? WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(now,now,bookmarkId,checked.session.user_id).run();
           response = result.meta.changes ? new Response(null,{status:204,headers:{"cache-control":"no-store"}}) : error("not_found","Bookmark not found.",404);
         }
