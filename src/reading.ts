@@ -99,6 +99,18 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
   const done = (changes: number) => changes ? reply({ id: itemId }) : missing();
 
   if (area === "usage" && !itemId) return method === "GET" ? reply(await readingUsage(env, userId)) : badMethod();
+  if ((area === "library" || area === "marks") && !itemId) {
+    if (method !== "GET") return badMethod();
+    if (area === "library") return reply(await all(`SELECT b.id,b.title,b.url,b.description,b.tags_json,b.folder_id,b.liked_at,b.archived_at,b.created_at,
+      a.author,a.cover_url,a.excerpt,a.word_count,p.progress,p.finished_at,p.updated_at AS read_at
+      FROM bookmarks b LEFT JOIN articles a ON a.bookmark_id=b.id LEFT JOIN reading_progress p ON p.bookmark_id=b.id
+      WHERE b.user_id=? AND b.deleted_at IS NULL ORDER BY b.created_at DESC LIMIT 5000`, userId));
+    return reply(await all(`SELECT h.id,h.bookmark_id,h.quote,h.color,h.start_offset,h.prefix,h.suffix,h.created_at,
+      n.id AS note_id,n.body AS note,b.title,b.url,a.author
+      FROM highlights h JOIN bookmarks b ON b.id=h.bookmark_id AND b.deleted_at IS NULL LEFT JOIN articles a ON a.bookmark_id=b.id
+      LEFT JOIN annotations n ON n.id=(SELECT id FROM annotations WHERE highlight_id=h.id ORDER BY created_at LIMIT 1)
+      WHERE h.user_id=? ORDER BY h.bookmark_id,h.start_offset LIMIT 5000`, userId));
+  }
   if (area === "tags" && !itemId) {
     if (method !== "GET") return badMethod();
     return reply(await all(`SELECT t.id, t.name, COUNT(b.id) AS bookmarks FROM tags t
@@ -195,6 +207,7 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
       const found = twin ? { ...twin, format: "html", content: await readArticle(env, twin.blob_pathname) } : await extractArticle(bookmark.url);
       const saved = await saveContent(env, userId, bookmark, found);
       if (!saved.ok) await failed("not_stored", "The article could not be stored.");
+      else await run("UPDATE articles SET cover_url=? WHERE bookmark_id=?", found.content.match(/<img src="([^"]+)"/)?.[1]?.replace(/&amp;/g, "&") ?? null, itemId);
       return saved;
     } catch (e) {
       const known = e instanceof ExtractError;
@@ -269,8 +282,9 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
     if (!quote || start === null || end === null || end < start || !COLORS.includes(color)) return invalid("Send quote, start_offset, end_offset and a known colour.");
     const article = await one<{ content_sha256: string | null }>("SELECT content_sha256 FROM articles WHERE bookmark_id=?", itemId);
     const mark = { id: newId("hlt"), bookmark_id: itemId, quote, start_offset: start, end_offset: end, color, content_sha256: article?.content_sha256 ?? null, created_at: now(), updated_at: now() };
-    await run(`INSERT INTO highlights (id,user_id,bookmark_id,quote,start_offset,end_offset,color,content_sha256,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-      mark.id, userId, itemId, quote, start, end, color, mark.content_sha256, mark.created_at, mark.updated_at);
+    await run(`INSERT INTO highlights (id,user_id,bookmark_id,quote,start_offset,end_offset,color,content_sha256,created_at,updated_at,prefix,suffix) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      mark.id, userId, itemId, quote, start, end, color, mark.content_sha256, mark.created_at, mark.updated_at,
+      typeof body.prefix === "string" ? body.prefix.slice(-60) : "", typeof body.suffix === "string" ? body.suffix.slice(0, 60) : "");
     return reply(mark, 201);
   }
 

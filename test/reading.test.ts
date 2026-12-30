@@ -240,6 +240,15 @@ describe("extraction", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     vi.unstubAllGlobals();
   });
+  it("lists the library and highlights with context", async () => {
+    const id = await bookmark();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(page(prose)));
+    await run(id);
+    await call("POST", `reading/bookmarks/${id}/highlights`, { quote: "calm", start_offset: 2, end_offset: 6, prefix: "A ", suffix: " sent" });
+    expect((await call("GET", "reading/library")).data[0].cover_url).toBe("https://example.test/i.png");
+    expect((await call("GET", "reading/marks")).data[0].prefix).toBe("A ");
+    vi.unstubAllGlobals();
+  });
   it("saves like and archive without touching the bookmark", async () => {
     const id = await bookmark();
     await call("PATCH", `reading/bookmarks/${id}`, { liked: true });
