@@ -185,6 +185,13 @@ export function withoutNote(config: Record<string, unknown>, noteId: string): Re
 async function publicConfig(env: Env, config: Record<string, unknown>) {
   const result = { ...config };
   delete result.draft;
+  // A block switched off on the homepage is not sent at all, so its text stays private.
+  if (result.extras && Array.isArray(result.hidden_blocks)) {
+    const extras = { ...(result.extras as Record<string, unknown>) };
+    const fields: Record<string, string[]> = { now: ["now"], quote: ["quote", "quote_by"], timeline: ["timeline"], interests: ["interests"], contact: ["contact", "email"] };
+    for (const block of result.hidden_blocks as string[]) for (const field of fields[block] ?? []) delete extras[field];
+    result.extras = extras;
+  }
   if (Array.isArray(result.sections)) {
     let sections = (result.sections as { id?: string; hidden?: boolean }[]).filter((section) => !section.hidden);
     // Never serve the copy of a note that is in Trash or gone, however it got there.

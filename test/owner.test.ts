@@ -80,6 +80,15 @@ describe("privacy", () => {
     expect(config.selected_project_ids).toEqual([shown]);
   });
 
+  it("does not send the text of switched-off homepage blocks", async () => {
+    await call("PATCH", "/api/v1/homepage", { title: "t", description: "d", hidden_blocks: ["contact"], extras: { now: "Reading", email: "me@example.test", contact: "Write" } });
+    const { extras } = (await call("GET", "/api/v1/public/homepage", undefined, false)).data;
+    expect(extras.now).toBe("Reading");
+    expect(extras).not.toHaveProperty("email");
+    expect(extras).not.toHaveProperty("contact");
+    expect((await call("GET", "/api/v1/homepage")).data.extras.email).toBe("me@example.test");
+  });
+
   it("keeps drafts and hidden sections away from visitors", async () => {
     const sections = [{ id: "a", heading: "Shown", body: "x" }, { id: "b", heading: "Hidden", body: "y", hidden: true }];
     await call("PATCH", "/api/v1/homepage", { title: "live", description: "d", sections, publish: true });
