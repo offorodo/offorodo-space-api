@@ -50,6 +50,8 @@ async function changePassword(request: Request, env: Env, session: Session) {
   await env.DB.prepare("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").bind(hash, now(), session.user_id).run();
   await env.DB.prepare("UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL").bind(now(), session.user_id, session.id).run();
   await env.DB.prepare("DELETE FROM login_attempts WHERE key=?").bind(key).run();
+  // A reset link asked for before this change must not work after it.
+  await env.DB.prepare("DELETE FROM password_resets WHERE user_id=?").bind(session.user_id).run();
   await recordActivity(env, session.user_id, "password.changed");
   return noContent();
 }

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { passwordHash, toB64 } from "../src/index";
 
 const ORIGIN = "https://app.example.test";
@@ -67,6 +67,60 @@ const recover = async (code: string, password: string, username = "owner") =>
   (await call("POST", "/api/v1/auth/recover", { username, code, new_password: password }, false)).status;
 const makeCodes = async () => (await call("POST", "/api/v1/auth/recovery-codes", { current_password: PASSWORD })).data.codes as string[];
 const NEXT = "a brand new long password";
+
+describe("emailed reset link", () => {
+  let mail: { to: string[]; text: string }[] = [];
+  const ask = async (username = "owner") => (await call("POST", "/api/v1/auth/forgot", { username }, false)).status;
+  const reset = async (token: string, password = NEXT) => (await call("POST", "/api/v1/auth/reset", { token, new_password: password }, false)).status;
+  const token = () => mail.at(-1)!.text.match(/#reset=([\w-]+)/)![1];
+  beforeEach(() => {
+    mail = [];
+    Object.assign(env, { RESEND_API_KEY: "key", RECOVERY_EMAIL: "me@example.test" });
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => { mail.push(JSON.parse(init.body)); return new Response("{}"); });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it("sends only to the recovery address, and only for the owner, with the same answer", async () => {
+    expect(await ask("someone")).toBe(204);
+    expect(mail).toEqual([]);
+    expect(await ask()).toBe(204);
+    expect(mail[0].to).toEqual(["me@example.test"]);
+    expect(mail[0].text).toContain(`${ORIGIN}/login#reset=`);
+    expect(JSON.stringify(db.prepare("SELECT * FROM password_resets").all())).not.toContain(token());
+  });
+
+  it("resets once and ends old sessions", async () => {
+    await ask();
+    const link = token();
+    expect(await reset(link, "short")).toBe(422);
+    expect(await reset(link)).toBe(204);
+    expect((await call("GET", "/api/v1/overview")).status).toBe(401);
+    expect(await reset(link, "another long password")).toBe(401);
+    expect(await login(NEXT)).toBe(200);
+  });
+
+  it("expires after 15 minutes", async () => {
+    await ask();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 16 * 60_000 });
+    expect(await reset(token())).toBe(401);
+  });
+
+  it("stops working when the password is changed", async () => {
+    await ask();
+    expect((await call("POST", "/api/v1/auth/password", { current_password: PASSWORD, new_password: NEXT })).status).toBe(204);
+    expect(await reset(token(), "another long password")).toBe(401);
+  });
+
+  it("limits requests", async () => {
+    for (let i = 0; i < 5; i++) await ask();
+    expect(await ask()).toBe(429);
+  });
+
+  it("says so when email is not set up", async () => {
+    delete env.RESEND_API_KEY;
+    expect(await ask()).toBe(503);
+  });
+});
 
 describe("password recovery", () => {
   it("needs a session and the current password to make codes", async () => {

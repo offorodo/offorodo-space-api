@@ -2,6 +2,7 @@ import { readTheme, parseTheme, writeTheme, publicTheme } from "./theme";
 import { syncStalest } from "./accounts";
 import { advanceOperations } from "./operations";
 import { ownerRoutes, recordActivity } from "./owner";
+import { forgot, type Context } from "./recovery";
 import { hit } from "./security";
 import { libraryRoutes } from "./library";
 import { readerRoutes } from "./reader";
@@ -12,6 +13,10 @@ export interface Env {
   DB: D1Database;
   ALLOWED_ORIGINS?: string;
   PASSWORD_PEPPER?: string;
+  /** Emailed password reset: a Resend key and the only address the link is ever sent to. */
+  RESEND_API_KEY?: string;
+  RECOVERY_EMAIL?: string;
+  MAIL_FROM?: string;
   VERCEL_TOKEN?: string; VERCEL_TEAM_ID?: string; VERCEL_PROJECT_ID?: string;
   CF_API_TOKEN?: string; CF_ACCOUNT_ID?: string; CF_SCRIPT_NAME?: string; CF_PLAN?: string;
   RENDER_API_KEY?: string; RENDER_SERVICE_ID?: string;
@@ -196,7 +201,7 @@ const app = {
     const advanced = await advanceOperations(env).catch(() => 0);
     if (!advanced) await syncStalest(env);
   },
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: Context): Promise<Response> {
     const url = new URL(request.url);
     const origin = request.headers.get("Origin");
     const allowed = allowedOrigins(env);
@@ -226,6 +231,8 @@ const app = {
     const owned = await ownerRoutes(request, env, url);
     if (owned) {
       response = owned;
+    } else if (url.pathname === "/api/v1/auth/forgot" && request.method === "POST") {
+      response = await forgot(request, env, ctx);
     } else if (url.pathname === "/health" && request.method === "GET") {
       response = json({ ok: true, service: "offorodo-space-api", version: API_VERSION });
     } else if (url.pathname === "/api/v1/status" && request.method === "GET") {
@@ -740,8 +747,8 @@ const app = {
 
 export default {
   scheduled: app.scheduled,
-  async fetch(request: Request, env: Env): Promise<Response> {
-    try { return await app.fetch(request, env); }
+  async fetch(request: Request, env: Env, ctx?: Context): Promise<Response> {
+    try { return await app.fetch(request, env, ctx); }
     catch {
       // Internal errors can carry SQL or provider detail, so none of it leaves.
       const origin = request.headers.get("Origin");
