@@ -8,6 +8,7 @@ import { libraryRoutes } from "./library";
 import { readerRoutes } from "./reader";
 import { readingRoutes } from "./reading";
 import { purgeBlobs } from "./blob";
+import { GUEST_PREFIX, guestArea, guestRoutes, parseSections, sectionOfItem } from "./guest";
 
 export interface Env {
   DB: D1Database;
@@ -54,7 +55,7 @@ export function error(code: string, message: string, status: number, headers: He
 function allowedOrigins(env: Env) {
   return (env.ALLOWED_ORIGINS ?? "").split(",").map((v) => v.trim()).filter((v) => Boolean(v) && v !== "*");
 }
-function randomToken(bytes = 32): string {
+export function randomToken(bytes = 32): string {
   const data = crypto.getRandomValues(new Uint8Array(bytes));
   let binary = "";
   for (const b of data) binary += String.fromCharCode(b);
@@ -89,7 +90,7 @@ export async function verifyPassword(password: string, encoded: string | null, p
   for (let i = 0; i < Math.max(expected.length, actual.length); i++) diff |= (expected[i] ?? 0) ^ (actual[i] ?? 0);
   return validFormat && diff === 0;
 }
-function cookie(token: string, maxAge: number) {
+export function cookie(token: string, maxAge: number) {
   return `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
 }
 function getCookie(request: Request, name: string): string | null {
@@ -114,6 +115,7 @@ export async function bodyJson(request: Request): Promise<Record<string, unknown
 export async function currentSession(request: Request, env: Env) {
   const token = getCookie(request, COOKIE);
   if (!token) return null;
+  if (token.startsWith(GUEST_PREFIX)) return guestSession(env, token);
   const row = await env.DB.prepare(`
     SELECT s.id, s.user_id, s.expires_at, s.created_at, s.csrf_hash, s.csrf_token, u.username, u.role
     FROM sessions s JOIN users u ON u.id = s.user_id
@@ -122,7 +124,22 @@ export async function currentSession(request: Request, env: Env) {
   `).bind(await sha256(token), new Date().toISOString()).first<{
     id: string; user_id: string; expires_at: string; created_at: string; csrf_hash: string | null; csrf_token: string | null; username: string; role: string;
   }>();
-  return row ? { ...row, token } : null;
+  return row ? { ...row, token, guest: undefined as Guest | undefined } : null;
+}
+type Guest = { pass_id: string; label: string; sections: string[] };
+/** Checked on every request, so cancelling or expiry takes effect at once. */
+async function guestSession(env: Env, token: string) {
+  const row = await env.DB.prepare(`
+    SELECT s.id, s.created_at, s.csrf_hash, s.csrf_token, p.id AS pass_id, p.label, p.sections, p.user_id, p.expires_at
+    FROM guest_sessions s JOIN guest_passes p ON p.id = s.pass_id JOIN users u ON u.id = p.user_id
+    WHERE s.token_hash = ? AND p.revoked_at IS NULL AND p.expires_at > ? AND u.status = 'active'
+  `).bind(await sha256(token), new Date().toISOString()).first<{
+    id: string; created_at: string; csrf_hash: string; csrf_token: string; pass_id: string; label: string; sections: string; user_id: string; expires_at: string;
+  }>();
+  if (!row) return null;
+  const { pass_id, label, sections, ...session } = row;
+  // user_id is the owner's, so allowed reads and adds use the owner's data. The role is never "owner".
+  return { ...session, username: "guest", role: "guest", token, guest: { pass_id, label, sections: parseSections(JSON.parse(sections)) } as Guest | undefined };
 }
 export async function requireMutation(request: Request, env: Env) {
   const session = await currentSession(request, env);
@@ -228,7 +245,7 @@ const app = {
     if (library) return library;
     const reader = await readerRoutes(request, env, url);
     if (reader) return reader;
-    const owned = await ownerRoutes(request, env, url);
+    const owned = await guestRoutes(request, env, url) ?? await ownerRoutes(request, env, url);
     if (owned) {
       response = owned;
     } else if (url.pathname === "/api/v1/auth/forgot" && request.method === "POST") {
@@ -285,12 +302,13 @@ const app = {
       }
     } else if (url.pathname === "/api/v1/auth/session" && request.method === "GET") {
       const session = await currentSession(request, env);
-      response = session ? json({ data: { session: { id: session.id, expires_at: session.expires_at, created_at: session.created_at }, user: { id: session.user_id, username: session.username, role: session.role }, csrf_token: session.csrf_token } }) : error("unauthenticated", "Sign in to continue.", 401);
+      response = session ? json({ data: { session: { id: session.id, expires_at: session.expires_at, created_at: session.created_at }, user: { id: session.guest ? "guest" : session.user_id, username: session.username, role: session.role }, csrf_token: session.csrf_token, ...(session.guest ? { guest: { label: session.guest.label, sections: session.guest.sections } } : {}) } }) : error("unauthenticated", "Sign in to continue.", 401);
     } else if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
       const checked = await requireMutation(request, env);
       if (checked.response) response = checked.response;
       else {
-        await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").bind(new Date().toISOString(), checked.session.id).run();
+        if (checked.session.guest) await env.DB.prepare("DELETE FROM guest_sessions WHERE id = ?").bind(checked.session.id).run();
+        else await env.DB.prepare("UPDATE sessions SET revoked_at = ? WHERE id = ?").bind(new Date().toISOString(), checked.session.id).run();
         response = new Response(null, { status: 204, headers: { "cache-control": "no-store", "set-cookie": cookie("", 0) } });
       }
     } else if (url.pathname === "/api/v1/vaults" && request.method === "GET") {
@@ -364,6 +382,7 @@ const app = {
           const itemId=typeof body?.item_id==="string"?body.item_id:"";
           const owned=await env.DB.prepare("SELECT id FROM collections WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(collectionId,checked.session.user_id).first();
           let itemOwned:unknown=null;
+          if(checked.session.guest && !checked.session.guest.sections.includes(sectionOfItem[String(itemType)])) return error("forbidden","Your temporary password does not allow that section.",403);
           if(itemType==="project") itemOwned=await env.DB.prepare("SELECT id FROM projects WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(itemId,checked.session.user_id).first();
           else if(itemType==="bookmark") itemOwned=await env.DB.prepare("SELECT id FROM bookmarks WHERE id=? AND user_id=? AND kind='bookmark' AND deleted_at IS NULL").bind(itemId,checked.session.user_id).first();
           else if(itemType==="note") itemOwned=await env.DB.prepare("SELECT f.id FROM files f JOIN vaults v ON v.id=f.vault_id WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.deleted_at IS NULL AND f.kind='file' AND lower(f.name) LIKE '%.md'").bind(itemId,checked.session.user_id).first();
@@ -388,7 +407,8 @@ const app = {
                 WHEN 'bookmark' THEN (SELECT title FROM bookmarks WHERE id=ci.item_id AND user_id=? AND deleted_at IS NULL)
                 WHEN 'note' THEN (SELECT name FROM files WHERE id=ci.item_id AND deleted_at IS NULL) END AS item_title
               FROM collection_items ci WHERE ci.collection_id=? ORDER BY ci.sort_order,ci.created_at DESC`).bind(session.user_id,session.user_id,collectionMatch[1]).all();
-            response=json({data:{...collection,items:items.results.filter(item=>item.item_title)}});
+            const guest=session.guest;
+            response=json({data:{...collection,items:items.results.filter(item=>item.item_title&&(!guest||guest.sections.includes(sectionOfItem[String(item.item_type)])))}});
           }
         }
       } else if (collectionMatch && request.method === "PATCH") {
@@ -507,7 +527,7 @@ const app = {
           const title = typeof body?.title === "string" ? body.title.trim() : "";
           const target = typeof body?.url === "string" ? body.url.trim() : "";
           const validUrl = (value: string) => { try { const parsed = new URL(value); return parsed.protocol === "https:" || parsed.protocol === "http:"; } catch { return false; } };
-          const visibility = body?.visibility === "public" || body?.visibility === "unlisted" ? body.visibility : "private";
+          const visibility = !checked.session.guest && (body?.visibility === "public" || body?.visibility === "unlisted") ? body.visibility : "private";
           const tags = Array.isArray(body?.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 30) : [];
           if (!title || title.length > 200 || !validUrl(target)) response = error("validation_failed", "Enter a title and valid HTTP(S) URL.", 422);
           else {
@@ -588,7 +608,7 @@ const app = {
           const validUrl = (value: string) => { try { const parsed = new URL(value); return parsed.protocol === "https:" || parsed.protocol === "http:"; } catch { return false; } };
           const repositoryUrl = typeof body?.repository_url === "string" && body.repository_url.trim() ? body.repository_url.trim() : null;
           const previewUrl = typeof body?.preview_url === "string" && body.preview_url.trim() ? body.preview_url.trim() : null;
-          const visibility = body?.visibility === "public" || body?.visibility === "unlisted" ? body.visibility : "private";
+          const visibility = !checked.session.guest && (body?.visibility === "public" || body?.visibility === "unlisted") ? body.visibility : "private";
           const tags = Array.isArray(body?.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 20) : [];
           if (!title || title.length > 160 || !validUrl(urlValue) || (repositoryUrl && !validUrl(repositoryUrl)) || (previewUrl && !validUrl(previewUrl))) {
             response = error("validation_failed", "Enter a title and valid HTTP(S) project URLs.", 422);
@@ -736,7 +756,8 @@ const app = {
     if (changed && response.ok && ["POST", "PATCH", "DELETE"].includes(request.method)) {
       const session = await currentSession(request, env);
       const verb = request.method === "POST" ? "created" : request.method === "PATCH" ? "updated" : "deleted";
-      if (session) await recordActivity(env, session.user_id, `${changed[1]}.${verb}`, changed[1], changed[2] ?? null);
+      // Guest additions are recorded once, by the gate below.
+      if (session && !session.guest) await recordActivity(env, session.user_id, `${changed[1]}.${verb}`, changed[1], changed[2] ?? null);
     }
     const headers = new Headers(response.headers);
     cors.forEach((value, key) => headers.set(key, value));
@@ -748,7 +769,22 @@ const app = {
 export default {
   scheduled: app.scheduled,
   async fetch(request: Request, env: Env, ctx?: Context): Promise<Response> {
-    try { return await app.fetch(request, env, ctx); }
+    try {
+      // The one gate for guests, ahead of every route: deny unless the call is listed.
+      const url = new URL(request.url);
+      // Only guest cookies are looked up here, so the owner's requests cost no extra query.
+      const session = request.method !== "OPTIONS" && getCookie(request, COOKIE)?.startsWith(GUEST_PREFIX) ? await currentSession(request, env) : null;
+      if (!session?.guest) return await app.fetch(request, env, ctx);
+      const area = guestArea(request.method, url.pathname, session.guest.sections);
+      if (!area) {
+        const origin = request.headers.get("Origin");
+        return error("guest_forbidden", "Your temporary password does not allow this.", 403, origin && allowedOrigins(env).includes(origin)
+          ? { "access-control-allow-origin": origin, "access-control-allow-credentials": "true", vary: "Origin" } : {});
+      }
+      const response = await app.fetch(request, env, ctx);
+      if (area !== "always" && request.method === "POST" && response.ok) await recordActivity(env, session.user_id, "guest.added", area, session.guest.pass_id);
+      return response;
+    }
     catch {
       // Internal errors can carry SQL or provider detail, so none of it leaves.
       const origin = request.headers.get("Origin");

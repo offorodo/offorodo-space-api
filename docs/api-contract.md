@@ -894,3 +894,15 @@ A snapshot is `{state, fetched_at, message, warnings, resources}`. Each resource
 A cron trigger runs every minute and syncs at most one account that is five minutes old or more. Apply migration `0011_infra_snapshots.sql` before deploying.
 
 Limits: 45 provider requests per account per sync. Per-resource details that don't fit are read in later syncs, oldest first. Listings are capped (1000 per Render type, 200 Railway projects per workspace, 1000 Vercel projects per team); a cap is reported in `warnings`.
+
+## Temporary guest passwords
+
+| Method and path | Who | Notes |
+| --- | --- | --- |
+| `POST /api/v1/auth/guest` | anyone | `{password}`. 10 tries per address and 100 in total per 15 minutes. |
+| `GET /api/v1/auth/guest-passes` | owner | Active passes. Never returns passwords or hashes. |
+| `POST /api/v1/auth/guest-passes` | owner | `{label, sections, duration_minutes (60 to 43200), current_password, password?}`. A generated password is returned once. |
+| `DELETE /api/v1/auth/guest-passes/:id` | owner | Cancels at once. |
+
+A guest session may call only what `GUEST_ALLOWED` in `src/guest.ts` lists. Everything else is `403 guest_forbidden`. A new route is closed to guests until it is added there.
+Changing, recovering or resetting the owner password cancels every pass.

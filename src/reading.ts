@@ -125,12 +125,14 @@ async function fetchArticle(env: Env, userId: string, bookmark: { id: string; ur
 }
 
 /** Saves a page to Reading, optionally highlighting the passage the owner had selected. */
-async function saveToReading(env: Env, userId: string, body: Body): Promise<Response> {
+async function saveToReading(env: Env, userId: string, body: Body, guest: boolean): Promise<Response> {
   const url = str(body.url, 2000);
   if (!url || !/^https?:\/\//i.test(url) || !URL.canParse(url)) return invalid("Only web pages can be saved.");
   const first = <T>(sql: string, ...values: unknown[]) => env.DB.prepare(sql).bind(...values).first<T>();
   const found = await first<{ id: string }>("SELECT id FROM bookmarks WHERE user_id=? AND kind='reading' AND url=? AND deleted_at IS NULL", userId, url);
   const id = found?.id ?? newId("rd");
+  // A guest can add a new entry but never touch one that is already there.
+  if (found && guest) return reply({ id, created: false, highlight_id: null, article: true });
   if (!found) {
     await env.DB.prepare("INSERT INTO bookmarks (id,user_id,title,url,kind,created_at,updated_at) VALUES (?,?,?,?,'reading',?,?)")
       .bind(id, userId, str(body.title, 200) ?? url.slice(0, 200), url, now(), now()).run();
@@ -139,7 +141,7 @@ async function saveToReading(env: Env, userId: string, body: Body): Promise<Resp
   if (!article) article = (await fetchArticle(env, userId, { id, url })).ok;
 
   // The highlight is kept even if the article could not be fetched; the reader can retry.
-  const quote = str(body.quote, 5000);
+  const quote = guest ? null : str(body.quote, 5000);
   let highlight: string | null = null;
   const prefix = typeof body.prefix === "string" ? body.prefix.slice(-60) : "";
   if (quote && !await first("SELECT 1 FROM highlights WHERE bookmark_id=? AND quote=? AND prefix=?", id, quote, prefix)) {
@@ -151,7 +153,7 @@ async function saveToReading(env: Env, userId: string, body: Body): Promise<Resp
   return reply({ id, created: !found, highlight_id: highlight, article }, found ? 200 : 201);
 }
 
-async function route(request: Request, env: Env, userId: string, parts: string[]): Promise<Response> {
+async function route(request: Request, env: Env, userId: string, parts: string[], guest: boolean): Promise<Response> {
   const method = request.method;
   const [area, requestedId, sub] = parts;
   let itemId = requestedId;
@@ -169,7 +171,7 @@ async function route(request: Request, env: Env, userId: string, parts: string[]
   if (area === "stats" && !itemId) return method === "GET" ? reply(await readingStats(env, userId, Number(new URL(request.url).searchParams.get("offset")))) : badMethod();
   if (area === "history" && !itemId) return method === "GET" ? reply(await readingHistory(env, userId, new URL(request.url).searchParams.get("before"))) : badMethod();
   if (area === "usage" && !itemId) return method === "GET" ? reply(await readingUsage(env, userId)) : badMethod();
-  if (area === "save" && !itemId) return method === "POST" ? saveToReading(env, userId, body) : badMethod();
+  if (area === "save" && !itemId) return method === "POST" ? saveToReading(env, userId, body, guest) : badMethod();
   if ((area === "library" || area === "marks") && !itemId) {
     if (method !== "GET") return badMethod();
     if (area === "library") return reply(await all(`SELECT b.id,b.title,b.url,b.description,b.tags_json,b.folder_id,b.liked_at,b.archived_at,b.created_at,
@@ -375,9 +377,10 @@ export async function readingRoutes(request: Request, env: Env, url: URL): Promi
     if (checked.response) return checked.response;
     session = checked.session;
   }
-  if (session.role !== "owner") return error("forbidden", "Only the owner can use the reading library.", 403);
+  // Guests reach here only for the calls listed in guest.ts.
+  if (session.role !== "owner" && !session.guest) return error("forbidden", "Only the owner can use the reading library.", 403);
   try {
-    return await route(request, env, session.user_id, match.slice(1).filter(Boolean) as string[]);
+    return await route(request, env, session.user_id, match.slice(1).filter(Boolean) as string[], !!session.guest);
   } catch (e) {
     if (!(e instanceof StorageError)) throw e;
     if (e.code === "content_missing") return error(e.code, "The stored article is missing.", 404);

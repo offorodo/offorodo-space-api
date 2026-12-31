@@ -25,28 +25,41 @@ export async function libraryRoutes(request: Request, env: Env, url: URL): Promi
     if (env.FILE_KEY && request.headers.get("x-file-key") !== env.FILE_KEY) delete row.pathname;
     return reply(row);
   }
-  let userId: string;
+  let userId: string, guest = false;
   if (read) {
     const session = await currentSession(request, env);
     if (!session) return fail(401);
+    guest = !!session.guest;
     userId = session.user_id as string;
   } else {
     const checked = await requireMutation(request, env);
     if (checked.response) return checked.response;
     userId = checked.session.user_id as string;
   }
-  if (!id && read) return reply((await env.DB.prepare(`SELECT ${COLS} FROM library_files WHERE user_id=? ORDER BY created_at DESC`).bind(userId).all()).results);
+  if (!id && read) {
+    const rows = await env.DB.prepare(`SELECT ${COLS} FROM library_files WHERE user_id=?${guest ? " AND deleted_at IS NULL" : ""} ORDER BY created_at DESC`).bind(userId).all<Record<string, unknown>>();
+    // Guests never see Trash, or where files are stored.
+    return reply(guest ? rows.results.map(({ pathname: _, ...file }) => file) : rows.results);
+  }
   const body = (read || request.method === "DELETE" ? {} : await request.json().catch(() => ({}))) as Record<string, any>;
   if (!id) {
     if (request.method !== "POST" || !/^library\/[^?#]+$/.test(body.pathname) || body.pathname.includes("..") || !body.name || !Number.isInteger(body.size)) return fail(400);
     const fileId = crypto.randomUUID();
     await env.DB.prepare("INSERT INTO library_files (id,user_id,pathname,name,mime,size,created_at) VALUES (?,?,?,?,?,?,?)")
-      .bind(fileId, userId, body.pathname, String(body.name).slice(0, 200), String(body.mime || "application/octet-stream"), body.size, new Date().toISOString()).run();
+      // The type is echoed as a response header when the file is served, so only a plain type/subtype is kept.
+      .bind(fileId, userId, body.pathname, String(body.name).slice(0, 200), /^[\w.+-]{1,100}\/[\w.+-]{1,100}$/.test(body.mime) ? body.mime : "application/octet-stream", body.size, new Date().toISOString()).run();
     return reply({ id: fileId }, 201);
   }
   const row = await env.DB.prepare(`SELECT ${COLS} FROM library_files WHERE id=? AND user_id=?`).bind(id, userId).first<Record<string, any>>();
   if (!row) return fail(404);
-  if (read) return reply(row);
+  if (read) {
+    if (guest) {
+      if (row.deleted_at) return fail(404);
+      // The frontend server needs the path to send the file; with FILE_KEY set, only it gets one.
+      if (env.FILE_KEY && request.headers.get("x-file-key") !== env.FILE_KEY) delete row.pathname;
+    }
+    return reply(row);
+  }
   if (request.method === "DELETE") {
     // First delete moves to Trash and unpublishes; the second removes the record.
     if (!row.deleted_at) await env.DB.prepare("UPDATE library_files SET deleted_at=?,published=0 WHERE id=?").bind(new Date().toISOString(), id).run();

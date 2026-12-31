@@ -1,6 +1,7 @@
 /** Forgotten-password recovery: an emailed link (Resend), or a one-time code if email is unavailable. */
 import { recordActivity } from "./owner";
 import { hit } from "./security";
+import { revokeGuestPasses } from "./guest";
 import { bodyJson, currentSession, error, id, json, passwordHash, requireMutation, sha256, toB64, verifyPassword, type Env } from "./index";
 
 const LINK_MINUTES = 15;
@@ -16,7 +17,7 @@ const normalise = (code: string) => code.toUpperCase().replace(/[^A-Z0-9]/g, "")
 const codeHash = (env: Env, code: string) => sha256(`${env.PASSWORD_PEPPER}:recovery:${normalise(code)}`);
 
 /** 16 random symbols (80 bits), in groups of four. */
-function newCode() {
+export function newCode() {
   const symbols = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => LETTERS[b & 31]).join("");
   return symbols.match(/.{4}/g)!.join("-");
 }
@@ -36,6 +37,7 @@ async function setPassword(env: Env, userId: string, username: string, ip: strin
     env.DB.prepare("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").bind(hash, now(), userId),
     env.DB.prepare("UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL").bind(now(), userId),
     env.DB.prepare("DELETE FROM password_resets WHERE user_id=?").bind(userId),
+    ...revokeGuestPasses(env, userId),
   ]);
   // Lift the sign-in lock that wrong guesses from this address may have set.
   const key = await sha256(`${env.PASSWORD_PEPPER}:${username.toLowerCase()}:${ip}`);

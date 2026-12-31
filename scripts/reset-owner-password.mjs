@@ -37,6 +37,8 @@ const derived = pbkdf2Sync(password + "\\0" + pepper, Buffer.from(salt, "base64u
 await writeFile("reset-owner-password.sql", `UPDATE users SET password_hash='pbkdf2_sha256$100000$${salt}$${derived}', updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE role='owner';
 UPDATE sessions SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE revoked_at IS NULL;
 DELETE FROM login_attempts;
+DELETE FROM guest_sessions;
+UPDATE guest_passes SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE revoked_at IS NULL;
 `, { mode: 0o600 });
 console.log("Created reset-owner-password.sql. Apply it, then delete it:");
 console.log("  npx wrangler d1 execute offorodo-space-db --remote --file=reset-owner-password.sql");

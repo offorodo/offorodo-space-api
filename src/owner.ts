@@ -5,6 +5,7 @@ import { NAMES, credentialStatus, saveCredential, withCredentials, type Name } f
 import { accountRoutes } from "./accounts";
 import { operationRoutes } from "./operations";
 import { auditTrail, guard, hit, rotateKey } from "./security";
+import { revokeGuestPasses } from "./guest";
 import { bodyJson, currentSession, error, id, json, passwordHash, requireMutation, sha256, toB64, verifyPassword, type Env } from "./index";
 
 type Session = NonNullable<Awaited<ReturnType<typeof currentSession>>>;
@@ -47,7 +48,11 @@ async function changePassword(request: Request, env: Env, session: Session) {
 
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const hash = `pbkdf2_sha256$100000$${toB64(salt)}$${await passwordHash(next, salt, env.PASSWORD_PEPPER)}`;
-  await env.DB.prepare("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").bind(hash, now(), session.user_id).run();
+  // Together, so a new password can never leave a temporary one working.
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").bind(hash, now(), session.user_id),
+    ...revokeGuestPasses(env, session.user_id),
+  ]);
   await env.DB.prepare("UPDATE sessions SET revoked_at=? WHERE user_id=? AND id<>? AND revoked_at IS NULL").bind(now(), session.user_id, session.id).run();
   await env.DB.prepare("DELETE FROM login_attempts WHERE key=?").bind(key).run();
   // A reset link asked for before this change must not work after it.
