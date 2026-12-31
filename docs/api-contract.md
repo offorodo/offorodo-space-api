@@ -288,6 +288,7 @@ Never returned: password hash, session tokens, worker secrets.
 |---|---|---|---|
 | `GET /notes/:id` | session | P0 | Metadata + content. |
 | `PUT /notes/:id` | session+csrf | P0 | Replace content (`If-Match`). |
+| `PATCH /notes/:id/meta` | session+csrf | P0 | Save `color` and/or `lock` (`{salt,hash}` or `null`) without changing `updated_at`. Note reads return `color`, `lock_salt`, `lock_hash` (null = never set, "" = cleared). The lock hides a note on screen; it does not encrypt it. |
 | `PATCH /notes/:id` | session+csrf | P0 | Rename / move / metadata only (`If-Match`). |
 | `DELETE /notes/:id` | session+csrf | P0 | Soft delete (`If-Match`). |
 | `POST /notes/:id/restore` | session+csrf | P0 | Undo delete. |

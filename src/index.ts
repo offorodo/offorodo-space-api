@@ -673,7 +673,7 @@ const app = {
           else {
             // `?include=content` saves the dashboard one request per note.
             const content = url.searchParams.get("include") === "content" ? "content," : "";
-            const rows = await env.DB.prepare(`SELECT id,vault_id,path,${content}current_version AS revision,updated_at FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`)
+            const rows = await env.DB.prepare(`SELECT id,vault_id,path,${content}current_version AS revision,updated_at,note_color AS color,note_lock_salt AS lock_salt,note_lock_hash AS lock_hash FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`)
               .bind(notesMatch[1], session.user_id).all();
             response = json({ data: rows.results, page: { limit: 500, next_cursor: null, has_more: false } });
           }
@@ -684,7 +684,8 @@ const app = {
         else {
           const noteId = url.pathname.slice("/api/v1/notes/".length);
           const note = await env.DB.prepare(`SELECT f.id,f.vault_id,f.path,f.content,f.sha256 AS content_sha256,
-            f.current_version AS revision,f.created_at,f.updated_at
+            f.current_version AS revision,f.created_at,f.updated_at,
+            f.note_color AS color,f.note_lock_salt AS lock_salt,f.note_lock_hash AS lock_hash
             FROM files f JOIN vaults v ON v.id=f.vault_id
             WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.kind='file'
               AND f.deleted_at IS NULL AND lower(f.name) LIKE '%.md'`).bind(noteId, session.user_id).first();
@@ -710,6 +711,34 @@ const app = {
                 .bind(fileId, notesMatch[1], path, name, new TextEncoder().encode(content).length, digest, content, now, now).run();
               response = json({ data: { id: fileId, vault_id: notesMatch[1], path, content, content_sha256: digest, revision: 1, created_at: now, updated_at: now } }, 201);
             } catch { response = error("conflict", "A note with that title already exists in this vault.", 409); }
+          }
+        }
+      } else if (/^\/api\/v1\/notes\/[^/]+\/meta$/.test(url.pathname) && request.method === "PATCH") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const noteId = url.pathname.split("/")[4]!;
+          const body = await bodyJson(request);
+          const sets: string[] = [];
+          const values: string[] = [];
+          let valid = !!body && (body.color !== undefined || body.lock !== undefined);
+          if (body?.color !== undefined) {
+            if (typeof body.color === "string" && /^[a-z]{0,16}$/.test(body.color)) { sets.push("note_color=?"); values.push(body.color); }
+            else valid = false;
+          }
+          if (body?.lock !== undefined) {
+            const lock = body.lock as { salt?: unknown; hash?: unknown } | null;
+            if (lock === null) { sets.push("note_lock_salt=?", "note_lock_hash=?"); values.push("", ""); }
+            else if (typeof lock?.salt === "string" && /^[A-Za-z0-9-]{1,64}$/.test(lock.salt) && typeof lock.hash === "string" && /^[0-9a-f]{64}$/.test(lock.hash)) {
+              sets.push("note_lock_salt=?", "note_lock_hash=?"); values.push(lock.salt, lock.hash);
+            } else valid = false;
+          }
+          if (!valid) response = error("validation_failed", "Send a colour name or a lock.", 422);
+          else {
+            // updated_at is left alone: a colour or lock is not an edit to the note.
+            const result = await env.DB.prepare(`UPDATE files SET ${sets.join(",")} WHERE id=? AND kind='file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL AND vault_id IN (SELECT id FROM vaults WHERE user_id=? AND deleted_at IS NULL)`)
+              .bind(...values, noteId, checked.session.user_id).run();
+            response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : error("not_found", "Note not found.", 404);
           }
         }
       } else if (url.pathname.startsWith("/api/v1/notes/") && (request.method === "PATCH" || request.method === "DELETE")) {
