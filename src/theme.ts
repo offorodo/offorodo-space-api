@@ -1,4 +1,4 @@
-export const BASES = ["classic", "painted", "paper"];
+export const BASES = ["classic", "painted", "paper", "space"];
 export type SavedTheme = { id: string; name: string; base: string; css: string };
 export type ThemeState = { active: string; themes: SavedTheme[] };
 
