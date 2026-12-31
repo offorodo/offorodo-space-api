@@ -57,8 +57,27 @@ async function cloudflare(env: Env, hours: number): Promise<Provider> {
     metric("cpu_p50", "CPU time, median", "ms", q ? q.cpuTimeP50 / 1000 : null, q ? delayed : {}),
     metric("cpu_p99", "CPU time, 99th percentile", "ms", q ? q.cpuTimeP99 / 1000 : null, q ? { ...delayed, limit: free ? 10 : null } : {}),
   ];
+  out.metrics.push(...await d1Rows(env, end, free));
   if (sum(errors) > 0) out.warnings.push(`${sum(errors)} Worker errors in this period.`);
   return out;
+}
+
+/** Today's D1 rows across the account, as the daily limits count them. A failure leaves the Workers figures intact. */
+async function d1Rows(env: Env, end: Date, free: boolean): Promise<Metric[]> {
+  const query = `query($account: string!, $day: Date!) { viewer { accounts(filter: {accountTag: $account}) {
+    d1AnalyticsAdaptiveGroups(limit: 1, filter: {date_geq: $day, date_leq: $day}) { sum { rowsRead rowsWritten } } } } }`;
+  let used: { rowsRead: number; rowsWritten: number } | null = null;
+  try {
+    const body = await (await request("https://api.cloudflare.com/client/v4/graphql", env.CF_API_TOKEN!, { method: "POST", body: JSON.stringify({ query, variables: { account: env.CF_ACCOUNT_ID, day: end.toISOString().slice(0, 10) } }) })).json() as any;
+    const account = body.data?.viewer?.accounts?.[0];
+    if (!body.errors?.length && account) used = account.d1AnalyticsAdaptiveGroups?.[0]?.sum ?? { rowsRead: 0, rowsWritten: 0 };
+  } catch { /* reported as unavailable below */ }
+  const row = (key: string, label: string, value: number | null, limit: number) =>
+    metric(key, label, "count", value, { limit: free ? limit : null, ...(value === null ? {} : { state: "delayed" as const }) });
+  return [
+    row("d1_rows_read", "D1 rows read today (UTC)", used?.rowsRead ?? null, 5_000_000),
+    row("d1_rows_written", "D1 rows written today (UTC)", used?.rowsWritten ?? null, 100_000),
+  ];
 }
 
 async function render(env: Env, hours: number): Promise<Provider> {
