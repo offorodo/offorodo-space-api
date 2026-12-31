@@ -1,5 +1,6 @@
 /** Owner-only account, activity, trash, search and overview routes. */
 import { infrastructure, forgetUsage } from "./infra";
+import { recoveryRoutes } from "./recovery";
 import { NAMES, credentialStatus, saveCredential, withCredentials, type Name } from "./credentials";
 import { accountRoutes } from "./accounts";
 import { operationRoutes } from "./operations";
@@ -156,6 +157,8 @@ export async function ownerRoutes(request: Request, env: Env, url: URL): Promise
 
 async function routes(request: Request, env: Env, url: URL): Promise<Response | null> {
   const path = url.pathname;
+  const recovery = await recoveryRoutes(request, env, url);
+  if (recovery) return recovery;
   if (path === "/api/v1/infrastructure/audit" && request.method === "GET") {
     const session = await currentSession(request, env);
     return session?.role === "owner" ? json({ data: await auditTrail(env, session.user_id) }) : error("forbidden", "Only the owner can see this.", 403);
