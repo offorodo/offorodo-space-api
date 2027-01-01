@@ -217,6 +217,15 @@ async function publicConfig(env: Env, config: Record<string, unknown>) {
   return result;
 }
 
+/** Runs a note query with the folder columns, or without them until migration 0027 is applied. */
+async function withPlace<T>(query: (columns: string) => Promise<T>): Promise<T> {
+  try { return await query(",note_folder AS folder,note_sort AS sort"); }
+  catch (e) {
+    if (!String(e).includes("no such column")) throw e;
+    return query("");
+  }
+}
+
 const app = {
   async scheduled(_event: unknown, env: Env): Promise<void> {
     // One request at most; a failure must not hold up the work below.
@@ -684,8 +693,8 @@ const app = {
           else {
             // `?include=content` saves the dashboard one request per note.
             const content = url.searchParams.get("include") === "content" ? "content," : "";
-            const rows = await env.DB.prepare(`SELECT id,vault_id,path,${content}current_version AS revision,updated_at,note_color AS color,note_lock_salt AS lock_salt,note_lock_hash AS lock_hash FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`)
-              .bind(notesMatch[1], session.user_id).all<Record<string, unknown>>();
+            const rows = await withPlace((place) => env.DB.prepare(`SELECT id,vault_id,path,${content}current_version AS revision,updated_at,note_color AS color,note_lock_salt AS lock_salt,note_lock_hash AS lock_hash${place} FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`)
+              .bind(notesMatch[1], session.user_id).all<Record<string, unknown>>());
             response = json({ data: session.guest ? rows.results.map(forGuest) : rows.results, page: { limit: 500, next_cursor: null, has_more: false } });
           }
         }
@@ -694,12 +703,12 @@ const app = {
         if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
         else {
           const noteId = url.pathname.slice("/api/v1/notes/".length);
-          const note = await env.DB.prepare(`SELECT f.id,f.vault_id,f.path,f.content,f.sha256 AS content_sha256,
+          const note = await withPlace((place) => env.DB.prepare(`SELECT f.id,f.vault_id,f.path,f.content,f.sha256 AS content_sha256,
             f.current_version AS revision,f.created_at,f.updated_at,
-            f.note_color AS color,f.note_lock_salt AS lock_salt,f.note_lock_hash AS lock_hash
+            f.note_color AS color,f.note_lock_salt AS lock_salt,f.note_lock_hash AS lock_hash${place.replaceAll(",", ",f.")}
             FROM files f JOIN vaults v ON v.id=f.vault_id
             WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.kind='file'
-              AND f.deleted_at IS NULL AND lower(f.name) LIKE '%.md'`).bind(noteId, session.user_id).first();
+              AND f.deleted_at IS NULL AND lower(f.name) LIKE '%.md'`).bind(noteId, session.user_id).first());
           response = note ? json({ data: session.guest ? forGuest(note as Record<string, unknown>) : note }) : error("not_found", "Note not found.", 404);
         }
       } else if (notesMatch && request.method === "POST") {
@@ -731,8 +740,16 @@ const app = {
           const noteId = url.pathname.split("/")[4]!;
           const body = await bodyJson(request);
           const sets: string[] = [];
-          const values: string[] = [];
-          let valid = !!body && (body.color !== undefined || body.lock !== undefined);
+          const values: (string | number)[] = [];
+          let valid = !!body && (body.color !== undefined || body.lock !== undefined || body.folder !== undefined || body.sort !== undefined);
+          if (body?.folder !== undefined) {
+            if (typeof body.folder === "string" && body.folder.length <= 40) { sets.push("note_folder=?"); values.push(body.folder.trim()); }
+            else valid = false;
+          }
+          if (body?.sort !== undefined) {
+            if (Number.isSafeInteger(body.sort) && (body.sort as number) >= 0) { sets.push("note_sort=?"); values.push(body.sort as number); }
+            else valid = false;
+          }
           if (body?.color !== undefined) {
             if (typeof body.color === "string" && /^[a-z]{0,16}$/.test(body.color)) { sets.push("note_color=?"); values.push(body.color); }
             else valid = false;
@@ -744,9 +761,9 @@ const app = {
               sets.push("note_lock_salt=?", "note_lock_hash=?"); values.push(lock.salt, lock.hash);
             } else valid = false;
           }
-          if (!valid) response = error("validation_failed", "Send a colour name or a lock.", 422);
+          if (!valid) response = error("validation_failed", "Send a colour name, a lock, a folder or a position.", 422);
           else {
-            // updated_at is left alone: a colour or lock is not an edit to the note.
+            // updated_at is left alone: a colour, lock or folder is not an edit to the note.
             const result = await env.DB.prepare(`UPDATE files SET ${sets.join(",")} WHERE id=? AND kind='file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL AND vault_id IN (SELECT id FROM vaults WHERE user_id=? AND deleted_at IS NULL)`)
               .bind(...values, noteId, checked.session.user_id).run();
             response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : error("not_found", "Note not found.", 404);
