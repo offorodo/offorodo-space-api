@@ -22,7 +22,7 @@ const uploadedEtag = uploaded.headers.get("etag")?.replace(/"/g, "").toLowerCase
 if (!uploaded.ok || uploadedEtag !== etag) throw new Error("D1 SQL upload failed checksum verification.");
 
 let state = await brokerJson("restore/d1/import", { database_id: database.database_id, action: "ingest", etag, filename: init.filename });
-for (let attempt = 0; state.status !== "complete" && attempt < 240; attempt++) {
+for (let attempt = 0; state.status !== "complete" && attempt < 1200; attempt++) {
   if (state.status === "error") throw new Error("Cloudflare reported a D1 restore import error.");
   if (!state.at_bookmark) throw new Error("D1 restore returned no polling bookmark.");
   await new Promise(resolve => setTimeout(resolve, 1500));
