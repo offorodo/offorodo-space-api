@@ -1,7 +1,7 @@
 /** Fetches a public page without credentials and reduces it to a small allowlist of HTML. */
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
-import { Defuddle } from "defuddle/node";
+import DefuddleClass from "defuddle";
 
 const MAX_PAGE_BYTES = 3_000_000;
 export class ExtractError extends Error { constructor(public code: string, message: string) { super(message); } }
@@ -104,7 +104,7 @@ export async function extractArticleFromHtml(rawHtml: string, source: string) {
   if (new TextEncoder().encode(rawHtml).length > 5_000_000) fail("content_too_large", "The page is too large to clip.");
   const { document } = parseHTML(rawHtml);
   let parsed: any;
-  try { parsed = await Defuddle(document as any, url.href, { useAsync: false }); }
+  try { parsed = new DefuddleClass(document as any, { url: url.href, useAsync: false }).parse(); }
   catch { return fail("extraction_failed", "Defuddle could not extract this page."); }
   const sourceContent = typeof parsed?.content === "string" ? parsed.content.trim() : "";
   if (!sourceContent) fail("no_content", "Defuddle did not find readable article content.");
