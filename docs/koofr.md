@@ -9,7 +9,7 @@
 
 ## Library
 Owner uploads up to 100 MB go to Koofr when they are over 20 MB or are PDF, EPUB, M4B or archives. Others stay on Blob.
-Files live in `Offorodo/library`. Do not rename or move them in Koofr; the database holds their paths.
+Files live in `Offorodo/library`. The existing Library D1 records remain the source of truth for names, visibility and placement. Do not rename or move files directly in Koofr; the database holds their paths.
 
 ## Backups
 `Offorodo/backups/{daily,weekly,monthly}` keeps 7, 4 and 6. History: `node scripts/koofr-backup.mjs list`.
@@ -23,6 +23,6 @@ Not included: sessions, password and PIN hashes, guest passes, recovery codes an
 2. `node scripts/backup.mjs verify r`
 3. Restore into a new, empty database, so production is untouched:
    `npx wrangler d1 create offorodo-restore` then `npx wrangler d1 execute offorodo-restore --remote --file r/d1.sql`
-4. Files: `node scripts/backup.mjs restore r --confirm overwrite`
+4. Restore both Vercel Blob and Koofr-backed Library originals: `node scripts/backup.mjs restore r --confirm overwrite` (requires both `BLOB_READ_WRITE_TOKEN` and Koofr credentials).
 5. Check the new database, then put its id in `wrangler.jsonc` and deploy. This is the step that replaces production.
 6. Reset the owner password (`scripts/reset-owner-password.mjs`). Set PIN locks, guest passes and provider keys again.

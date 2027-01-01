@@ -52,7 +52,38 @@ async function content(request: Request, env: Env, url: URL, id: string) {
   return new Response(found.body, { status: found.status, headers });
 }
 
+/** Owner-only live storage summary; quota fields remain null when Koofr does not expose them. */
+async function storageSummary(request: Request, env: Env) {
+  const session = await currentSession(request, env);
+  if (!session) return fail(401);
+  if (session.guest || session.role !== "owner") return fail(403);
+  const rows = await env.DB.prepare("SELECT CASE WHEN pathname LIKE 'koofr/%' THEN 'koofr' ELSE 'blob' END AS provider, COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes FROM library_files WHERE user_id=? AND deleted_at IS NULL GROUP BY provider")
+    .bind(session.user_id).all<{ provider: "koofr" | "blob"; files: number; bytes: number }>();
+  const library = { koofr: { files: 0, bytes: 0 }, blob: { files: 0, bytes: 0 } };
+  for (const row of rows.results) library[row.provider] = { files: Number(row.files), bytes: Number(row.bytes) };
+  let connected = false;
+  let quota: { used: number | null; available: number | null; total: number | null } | null = null;
+  if (configured(env)) {
+    try {
+      const response = await fetch("https://app.koofr.net/dav/Koofr", {
+        method: "PROPFIND",
+        headers: { authorization: "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD), depth: "0", "content-type": "application/xml; charset=utf-8" },
+        body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:quota-used-bytes/><d:quota-available-bytes/></d:prop></d:propfind>',
+      });
+      connected = response.ok;
+      if (response.ok) {
+        const xml = await response.text();
+        const read = (tag: string) => { const match = xml.match(new RegExp("<(?:[a-z0-9]+:)?" + tag + "(?:\\s[^>]*)?>([0-9]+)</", "i")); return match ? Number(match[1]) : null; };
+        const used = read("quota-used-bytes"), available = read("quota-available-bytes");
+        if (used !== null || available !== null) quota = { used, available, total: used !== null && available !== null ? used + available : null };
+      }
+    } catch { connected = false; }
+  }
+  return reply({ account: configured(env) ? env.KOOFR_USER : null, connected, quota, library, checked_at: new Date().toISOString() });
+}
+
 export async function libraryRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (url.pathname === "/api/v1/library/storage" && request.method === "GET") return storageSummary(request, env);
   if (url.pathname === "/api/v1/library/koofr" && request.method === "POST") return upload(request, env, url);
   const bytes = url.pathname.match(/^\/api\/v1\/library\/([\w-]+)\/content$/);
   if (bytes) return request.method === "GET" ? content(request, env, url, bytes[1]) : fail(405);
