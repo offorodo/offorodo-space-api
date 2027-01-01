@@ -142,6 +142,19 @@ async function cf(env: Env, path: string, init: RequestInit = {}) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) throw new Error("not_configured");
   return fetch(CF_API + path, { ...init, headers: { authorization: "Bearer " + env.CF_API_TOKEN, ...(init.body instanceof FormData ? {} : { "content-type": "application/json" }), ...init.headers } });
 }
+
+/** Log only non-secret Cloudflare diagnostics; never emit response bodies or credentials. */
+function cfFailure(operation: string, response: Response, data: { errors?: { code?: number }[] }) {
+  const errorCodes = Array.isArray(data.errors)
+    ? data.errors.map(error => error.code).filter((code): code is number => typeof code === "number")
+    : [];
+  console.error("[backup-broker] Cloudflare request failed", JSON.stringify({
+    operation,
+    http_status: response.status,
+    error_codes: errorCodes,
+  }));
+  return fail(502);
+}
 async function blob(env: Env, pathname: string, method: "GET" | "PUT", request: Request) {
   if (!env.BLOB_READ_WRITE_TOKEN) return fail(503);
   const { get, put } = await import("@vercel/blob");
@@ -164,9 +177,18 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
     if (path === "d1/export" && request.method === "POST") {
       const body = await request.json().catch(() => ({})) as { bookmark?: string };
       const response = await cf(env, `/accounts/${env.CF_ACCOUNT_ID}/d1/database/${D1_ID}/export`, { method: "POST", body: JSON.stringify({ output_format: "polling", ...(body.bookmark ? { current_bookmark: body.bookmark } : {}) }) });
-      const data = await response.json() as { success?: boolean; result?: { status?: string; at_bookmark?: string; result?: { signed_url?: string }; error?: string } };
-      if (!response.ok || !data.success) return fail();
-      if (data.result?.status === "error") return fail(502);
+      let data: { success?: boolean; errors?: { code?: number }[]; result?: { status?: string; at_bookmark?: string; result?: { signed_url?: string }; error?: string } };
+      try {
+        data = await response.json() as typeof data;
+      } catch {
+        console.error("[backup-broker] Cloudflare D1 export returned invalid JSON", JSON.stringify({ http_status: response.status }));
+        return fail(502);
+      }
+      if (!response.ok || !data.success) return cfFailure("d1_export", response, data);
+      if (data.result?.status === "error") {
+        console.error("[backup-broker] Cloudflare D1 export task failed", JSON.stringify({ operation: "d1_export", task_status: "error" }));
+        return fail(502);
+      }
       if (data.result?.status === "complete" && data.result.result?.signed_url) return json({ status: "complete", signed_url: data.result.result.signed_url });
       if (!data.result?.at_bookmark) return fail();
       return json({ status: "active", bookmark: data.result.at_bookmark }, 202);
