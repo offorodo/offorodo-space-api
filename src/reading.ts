@@ -23,6 +23,7 @@ const str = (v: unknown, max: number) => typeof v === "string" && v.trim() ? v.t
 const int = (v: unknown) => Number.isInteger(v) && (v as number) >= 0 ? v as number : null;
 
 type Body = Record<string, unknown>;
+type ExtractedArticle = Body & { content: string; format: string; title?: string | null; author?: string | null; site_name?: string | null; excerpt?: string | null; language?: string | null; word_count?: number | null; cover_url?: string | null };
 /** JSON escaping can grow a body well past its content, hence the wider raw cap. */
 async function readBody(request: Request): Promise<Body | Response> {
   const cap = MAX_CONTENT_BYTES * 2;
@@ -92,7 +93,7 @@ async function saveContent(env: Env, userId: string, bookmark: { id: string; url
 }
 
 /** Extracts with Instaparser when configured; local Readability remains a development/fallback path. */
-async function parseWithInstaparser(apiKey: string, source: string): Promise<{ content: string; format: string; title: string; author: string; site_name: string; excerpt: string; language: string; word_count: number; cover_url: string | null }> {
+async function parseWithInstaparser(apiKey: string, source: string): Promise<ExtractedArticle> {
   const url = publicUrl(source).href;
   let response: Response;
   try {
@@ -155,7 +156,7 @@ async function fetchArticle(env: Env, userId: string, bookmark: { id: string; ur
         `SELECT a.blob_pathname,a.title,a.author,a.site_name,a.excerpt,a.language,a.word_count,a.content_format FROM articles a JOIN bookmarks b ON b.id=a.bookmark_id
          WHERE a.user_id=? AND b.url=? AND b.id<>? AND b.deleted_at IS NULL AND a.blob_pathname IS NOT NULL AND a.content_format IN ('html','markdown')
          AND NOT EXISTS (SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL) LIMIT 1`, userId, bookmark.url, bookmark.id, bookmark.id);
-      const found = twin ? { ...twin, format: twin.content_format, content: await readArticle(env, twin.blob_pathname) } : env.INSTAPARSER_API_KEY
+      const found: ExtractedArticle = twin ? { ...twin, format: twin.content_format, content: await readArticle(env, twin.blob_pathname) } : env.INSTAPARSER_API_KEY
         ? await parseWithInstaparser(env.INSTAPARSER_API_KEY, bookmark.url)
         : await extractArticle(bookmark.url);
       const saved = await saveContent(env, userId, bookmark, found);
