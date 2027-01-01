@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
-import { broker } from "./backup-broker.mjs";
+import { broker, koofrUpload } from "./backup-broker.mjs";
 
 const KEEP = { daily: 7, weekly: 4, monthly: 6 };
 const sha = (data) => createHash("sha256").update(data).digest("hex");
@@ -29,7 +29,7 @@ if (command === "push") {
   const tiers = ["daily", ...(now.getUTCDay() === 0 ? ["weekly"] : []), ...(now.getUTCDate() === 1 ? ["monthly"] : [])];
   for (const folder of ["Offorodo", "Offorodo/backups", ...tiers.map((tier) => "Offorodo/backups/" + tier)]) await dav("MKCOL", folder).catch(() => {});
   for (const tier of tiers) {
-    await dav("PUT", tier + "/" + name, data);
+    await koofrUpload("Offorodo/backups/" + tier + "/" + name, data);
     await dav("PUT", tier + "/" + name + ".sha256", Buffer.from(sha(data)));
     if (sha(await download(tier + "/" + name)) !== sha(data)) throw new Error("Uploaded archive does not match");
     for (const old of (await names(tier)).slice(0, -KEEP[tier])) {

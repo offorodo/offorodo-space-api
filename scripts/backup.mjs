@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { broker, brokerJson, brokerBytes } from "./backup-broker.mjs";
+import { broker, brokerJson, brokerBytes, koofrUpload, blobUpload } from "./backup-broker.mjs";
 import { DatabaseSync } from "node:sqlite";
 
 const [command, dir, ...rest] = process.argv.slice(2);
@@ -137,11 +137,11 @@ if (command === "restore") {
     else destination = `restored/${crypto.randomUUID()}/${file.pathname.split("/").pop()}`;
 
     if (destination.startsWith("koofr/")) {
-      await koofrFile("PUT", destination, data);
+      await koofrUpload(destination, data);
       const check = await koofrFile("GET", destination);
       if (sha(Buffer.from(await check.arrayBuffer())) !== file.sha256) die("Koofr restore verification failed.");
     } else {
-      await brokerBytes("restore/blob?pathname=" + encodeURIComponent(destination), "PUT", data, file.type);
+      await blobUpload(destination, data, file.type);
       const restored = await brokerBytes("restore/blob?pathname=" + encodeURIComponent(destination), "GET");
       if (!restored || sha(restored) !== file.sha256) die("Blob restore verification failed.");
     }

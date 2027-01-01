@@ -70,6 +70,74 @@ function safePath(value: string | null) {
   if (!value || value.length > 512 || value.includes("..") || value.startsWith("/") || value.includes("\\") || /[\u0000-\u001f]/.test(value)) return null;
   return value;
 }
+const koofrRemote = (path: string) => path.startsWith("koofr/") ? `${KOofr}/Offorodo/library/${path.slice(6)}` : `${KOofr}/${path}`;
+const koofrAuth = (env: Env) => "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD);
+const UPLOAD_ID = new RegExp(`^${UUID}$`);
+const MAX_PARTS = 40;
+const partUrl = (upload: string, index: number) => `${KOofr}/Offorodo/tmp/${upload}-${index}`;
+
+/** A request body is capped at 100 MB, so large files arrive in parts and the Worker joins them inside Koofr. */
+async function koofrPart(env: Env, request: Request, url: URL) {
+  const upload = url.searchParams.get("upload") ?? "", index = Number(url.searchParams.get("index") ?? "x");
+  if (!UPLOAD_ID.test(upload) || !Number.isInteger(index) || index < 0 || index >= MAX_PARTS || !request.body) return fail(400);
+  const headers = { authorization: koofrAuth(env) };
+  for (const folder of ["Offorodo", "Offorodo/tmp"]) await fetch(`${KOofr}/${folder}`, { method: "MKCOL", headers });
+  const response = await fetch(partUrl(upload, index), { method: "PUT", headers: { ...headers, "content-type": "application/octet-stream" }, body: request.body });
+  return response.ok ? json({ ok: true }) : fail();
+}
+async function koofrAssemble(env: Env, workflow: "backup" | "restore", request: Request) {
+  const body = await request.json().catch(() => ({})) as { upload?: string; parts?: number; size?: number; path?: string };
+  const path = safePath(body.path ?? null);
+  if (!body.upload || !UPLOAD_ID.test(body.upload) || !Number.isInteger(body.parts) || body.parts! < 1 || body.parts! > MAX_PARTS
+    || !Number.isInteger(body.size) || body.size! < 1 || !path || !koofrAllowed(workflow, "PUT", path)) return fail(400);
+  const headers = { authorization: koofrAuth(env) };
+  if (workflow === "restore") {
+    const existing = await fetch(koofrRemote(path), { method: "HEAD", headers });
+    if (existing.status !== 404) return fail(existing.ok ? 409 : 502);
+  }
+  // Workers need the length up front to send a streamed body; Node (tests) has no FixedLengthStream.
+  const Fixed = (globalThis as { FixedLengthStream?: new (length: number) => TransformStream }).FixedLengthStream;
+  const { readable, writable } = Fixed ? new Fixed(body.size!) : new TransformStream();
+  const joined = (async () => {
+    try {
+      for (let i = 0; i < body.parts!; i++) {
+        const part = await fetch(partUrl(body.upload!, i), { headers });
+        if (!part.ok || !part.body) throw new Error("missing_part");
+        await part.body.pipeTo(writable, { preventClose: true });
+      }
+      await writable.close();
+    } catch (error) { await writable.abort(error).catch(() => {}); throw error; }
+  })();
+  const [sent] = await Promise.all([
+    fetch(koofrRemote(path), { method: "PUT", headers: { ...headers, "content-type": "application/octet-stream" }, body: readable, duplex: "half" } as RequestInit),
+    joined,
+  ]);
+  for (let i = 0; i < body.parts!; i++) await fetch(partUrl(body.upload, i), { method: "DELETE", headers }).catch(() => {});
+  return sent.ok ? json({ ok: true }) : fail();
+}
+
+/** Large Blob restores use Vercel's own multipart upload. */
+async function blobMultipart(env: Env, request: Request, url: URL) {
+  if (!env.BLOB_READ_WRITE_TOKEN) return fail(503);
+  const pathname = safePath(url.searchParams.get("pathname"));
+  if (!pathname || !RESTORED_BLOB.test(pathname)) return fail(403);
+  const { createMultipartUpload, uploadPart, completeMultipartUpload } = await import("@vercel/blob");
+  const options = { access: "private" as const, token: env.BLOB_READ_WRITE_TOKEN, addRandomSuffix: false, allowOverwrite: false, contentType: url.searchParams.get("type") || "application/octet-stream" };
+  const action = url.searchParams.get("action");
+  if (action === "create") return json(await createMultipartUpload(pathname, options));
+  const key = url.searchParams.get("key"), uploadId = url.searchParams.get("uploadId");
+  if (!key || !uploadId) return fail(400);
+  if (action === "part") {
+    const partNumber = Number(url.searchParams.get("number"));
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) return fail(400);
+    return json(await uploadPart(pathname, await request.arrayBuffer(), { ...options, key, uploadId, partNumber }));
+  }
+  if (action !== "complete") return fail(400);
+  const { parts } = await request.json() as { parts: { etag: string; partNumber: number }[] };
+  await completeMultipartUpload(pathname, parts, { ...options, key, uploadId });
+  return json({ pathname, uploaded: true });
+}
+
 async function cf(env: Env, path: string, init: RequestInit = {}) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) throw new Error("not_configured");
   return fetch(CF_API + path, { ...init, headers: { authorization: "Bearer " + env.CF_API_TOKEN, ...(init.body instanceof FormData ? {} : { "content-type": "application/json" }), ...init.headers } });
@@ -129,11 +197,17 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
       const data = await response.json() as { success?: boolean; result?: Record<string, unknown> };
       return response.ok && data.success ? json(data.result) : fail();
     }
+    if (["koofr-part", "restore/koofr-part", "koofr-assemble", "restore/koofr-assemble"].includes(path)) {
+      if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return fail(503);
+      if (path.endsWith("koofr-part") && request.method === "PUT") return await koofrPart(env, request, url);
+      if (path.endsWith("koofr-assemble") && request.method === "POST") return await koofrAssemble(env, workflow, request);
+    }
+    if (path === "restore/blob-multipart" && ["POST", "PUT"].includes(request.method)) return await blobMultipart(env, request, url);
     if (["koofr", "restore/koofr"].includes(path) && ["GET", "PUT", "DELETE", "PROPFIND", "MKCOL"].includes(request.method)) {
       if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return fail(503);
       const pathname = safePath(url.searchParams.get("path"));
       if (!pathname || !koofrAllowed(workflow, request.method, pathname)) return fail(400);
-      const remote = pathname.startsWith("koofr/") ? `${KOofr}/Offorodo/library/${pathname.slice(6)}` : `${KOofr}/${pathname}`;
+      const remote = koofrRemote(pathname);
       // WebDAV PUT replaces silently, so a restore first proves the destination is free.
       if (workflow === "restore" && request.method === "PUT") {
         const existing = await fetch(remote, { method: "HEAD", headers: { authorization: "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD) } });

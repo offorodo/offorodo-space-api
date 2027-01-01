@@ -13,7 +13,7 @@ GitHub Actions needs no infrastructure secrets. The backup and restore workflows
 
 Set Worker values with `npx wrangler secret put <NAME>`. Deploy the Worker only after reviewing and merging the change.
 
-The restore workflow runs the scripts from `main`; it treats the archive as data and never executes code from it. Files pass through the Worker, so a single archive or object larger than the Cloudflare request body limit (100 MB on the free plan) cannot be uploaded.
+The restore workflow runs the scripts from `main`; it treats the archive as data and never executes code from it. Cloudflare caps a request body at 100 MB on the free plan, so larger files are uploaded in parts: Koofr parts are staged in `Offorodo/tmp` and joined by the Worker, and Blob restores use multipart upload. The limit is 40 parts (about 3.5 GB) per Koofr file. A failed run can leave parts in `Offorodo/tmp`, which is safe to empty when no workflow is running.
 
 ## Existing Library storage
 

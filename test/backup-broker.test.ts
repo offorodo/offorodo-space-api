@@ -7,11 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { backupBrokerRoutes } from "../src/backup-broker";
 
 const blobs = new Map<string, Buffer>();
+const staged = new Map<number, Buffer>();
 vi.mock("@vercel/blob", () => ({
+  createMultipartUpload: async () => ({ key: "k", uploadId: "u" }),
+  uploadPart: async (_p: string, body: ArrayBuffer, o: { partNumber: number }) => { staged.set(o.partNumber, Buffer.from(body)); return { etag: "e", partNumber: o.partNumber }; },
+  completeMultipartUpload: async (p: string, parts: { partNumber: number }[]) => { blobs.set(p, Buffer.concat(parts.map((x) => staged.get(x.partNumber)!))); staged.clear(); },
   get: async (p: string) => blobs.has(p) ? { stream: new Response(new Uint8Array(blobs.get(p)!)).body, blob: { contentType: "text/plain" } } : null,
   put: async (p: string, body: ReadableStream) => {
     if (blobs.has(p)) throw new Error("exists");
@@ -42,21 +46,22 @@ function token(workflow: string, extra: Record<string, unknown> = {}) {
 
 const env = { CF_ACCOUNT_ID: "acc", CF_API_TOKEN: "t", BLOB_READ_WRITE_TOKEN: "b", KOOFR_USER: "u", KOOFR_APP_PASSWORD: "p" } as any;
 const koofr = new Map<string, Buffer>();
-const restored = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
+let restored = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
 const realFetch = globalThis.fetch;
 let server: Server, base = "", upload = Buffer.alloc(0), exportSql = "";
 
 function seed() {
+  blobs.clear(); koofr.clear();
   const db = new DatabaseSync(":memory:");
   for (const f of readdirSync("migrations").sort()) db.exec(readFileSync(join("migrations", f), "utf8"));
-  const at = "2027-01-01T00:00:00.000Z", body = "article body";
+  const at = "2027-01-01T00:00:00.000Z", body = "article body".repeat(500);
   db.exec("INSERT INTO users (id,email) VALUES ('usr_1','a@example.com'); UPDATE users SET password_hash='SECRET-HASH'");
   db.exec("INSERT INTO bookmarks (id,user_id,title,url) VALUES ('bkm_1','usr_1','t','https://example.com')");
   db.prepare("INSERT INTO articles (bookmark_id,user_id,status,blob_pathname,content_bytes,content_sha256) VALUES ('bkm_1','usr_1','ready',?,?,?)").run(ARTICLE, body.length, sha(body));
   const add = db.prepare("INSERT INTO library_files (id,user_id,pathname,name,mime,size,created_at) VALUES (?,'usr_1',?,?,'application/pdf',3,?)");
   add.run("f1", LIBRARY, "a.pdf", at); add.run("f2", KOOFR, "b.epub", at);
-  blobs.set(ARTICLE, Buffer.from(body)); blobs.set(LIBRARY, Buffer.from("pdf"));
-  koofr.set("Offorodo/library/" + KOOFR.slice(6), Buffer.from("epu"));
+  blobs.set(ARTICLE, Buffer.from(body)); blobs.set(LIBRARY, Buffer.from("pdf".repeat(1000)));
+  koofr.set("Offorodo/library/" + KOOFR.slice(6), Buffer.from("epu".repeat(1000)));
   const tables = db.prepare("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'").all() as { name: string; sql: string }[];
   const out = tables.map((t) => t.sql + ";");
   for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]) {
@@ -99,9 +104,9 @@ const call = (path: string, workflow: string, init: RequestInit = {}, claims = {
   return backupBrokerRoutes(new Request(url, { ...init, headers: { authorization: "Bearer " + token(workflow, claims) } }), env, url) as Promise<Response>;
 };
 
+beforeEach(() => { seed(); restored.close(); restored = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false }); });
 beforeAll(async () => {
   vi.stubGlobal("fetch", fakeFetch);
-  seed();
   server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c);
@@ -141,12 +146,12 @@ describe("backup broker authorization", () => {
 });
 
 describe("backup and restore end to end", () => {
-  it("backs up, uploads, downloads and restores into a separate database", async () => {
+  it.each([["whole", ""], ["in parts", "2048"]])("backs up and restores into a separate database, uploading %s", async (_label, chunk) => {
     const dir = mkdtempSync(join(tmpdir(), "broker-e2e-"));
     const run = (workflow: string, script: string, ...args: string[]) => new Promise<void>((done, fail) => {
       const child = spawn(process.execPath, [join(process.cwd(), "scripts", script), ...args], { cwd: dir, env: {
         ...process.env, BACKUP_BROKER_URL: base, BACKUP_WORKFLOW: workflow === "restore" ? "restore" : "",
-        ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/token?w=${workflow}`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "x" } });
+        ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/token?w=${workflow}`, BACKUP_CHUNK_BYTES: chunk, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "x" } });
       let log = "";
       child.stderr.on("data", (d) => log += d);
       child.on("close", (code) => code ? fail(new Error(script + " " + args[0] + ": " + log)) : done());
@@ -161,10 +166,17 @@ describe("backup and restore end to end", () => {
       await run("restore", "koofr-backup.mjs", "pull", "daily/" + name, "got.tar.gz");
       await run("restore", "backup.mjs", "restore", "out", "--confirm", "restore");
       await run("restore", "restore-d1.mjs", "out");
+      expect(koofr.get("Offorodo/backups/daily/" + name)!.equals(readFileSync(join(dir, name)))).toBe(true);
+      expect([...koofr.keys()].filter((k) => k.startsWith("Offorodo/tmp/"))).toEqual([]);
       const paths = restored.prepare("SELECT pathname AS p FROM library_files UNION ALL SELECT blob_pathname FROM articles").all().map((r: any) => r.p);
       expect(paths).toHaveLength(3);
       for (const p of paths) expect([ARTICLE, LIBRARY, KOOFR]).not.toContain(p);
-      expect(blobs.get(ARTICLE)!.toString()).toBe("article body");
+      expect(blobs.get(ARTICLE)!.toString()).toBe("article body".repeat(500));
+      // Every copy, split or not, is byte for byte the original.
+      const copies = [...blobs].filter(([k]) => k !== ARTICLE && k !== LIBRARY).map(([, v]) => v.toString()).sort();
+      expect(copies).toEqual(["article body".repeat(500), "pdf".repeat(1000)]);
+      const library = [...koofr].filter(([k]) => k.startsWith("Offorodo/library/")).map(([, v]) => v.toString());
+      expect(library).toEqual(["epu".repeat(1000), "epu".repeat(1000)]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 });
