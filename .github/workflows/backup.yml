@@ -30,6 +30,6 @@ jobs:
         run: |
           node scripts/backup.mjs create backup > /dev/null 2>&1 || { echo "::error::Backup could not be created"; exit 1; }
           node scripts/backup.mjs verify backup > /dev/null 2>&1 || { echo "::error::Backup is incomplete or damaged"; exit 1; }
-          cp -r migrations wrangler.jsonc package.json scripts/backup.mjs scripts/koofr-backup.mjs docs/koofr.md backup/
+          cp -r migrations wrangler.jsonc package.json scripts/backup.mjs scripts/koofr-backup.mjs scripts/restore-d1.mjs docs/koofr.md backup/
           tar -czf "offorodo-$(date -u +%Y-%m-%dT%H-%M-%SZ).tar.gz" -C backup .
       - run: node scripts/koofr-backup.mjs push offorodo-*.tar.gz
