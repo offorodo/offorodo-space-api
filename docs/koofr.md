@@ -52,6 +52,5 @@ After reviewing the recovery result, an administrator can decide whether to chan
 CLI recovery remains available:
 1. `node scripts/koofr-backup.mjs pull daily/<archive-name> backup.tar.gz`
 2. Extract the archive into a directory and run `node scripts/backup.mjs verify <directory>`.
-3. Run `node scripts/restore-d1.mjs <directory>` to create and populate a new D1 database (requires the Cloudflare token).
-4. Run `node scripts/backup.mjs restore <directory> --confirm restore` to copy and verify file objects under new paths and generate `restore-d1.sql`.
-5. Run `node scripts/restore-d1.mjs <directory>` to create and populate the new D1 database from `restore-d1.sql`.
+3. Run `node scripts/backup.mjs restore <directory> --confirm restore` to copy and verify file objects under new paths and generate `restore-d1.sql`.
+4. Run `node scripts/restore-d1.mjs <directory>` to create and populate a new D1 database from `restore-d1.sql` (requires the Cloudflare token).
