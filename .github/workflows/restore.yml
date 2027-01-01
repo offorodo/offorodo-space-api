@@ -17,6 +17,7 @@ on:
         required: true
 permissions:
   contents: read
+  id-token: write
 concurrency:
   group: restore
   cancel-in-progress: false
@@ -26,11 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      KOOFR_USER: ${{ secrets.KOOFR_USER }}
-      KOOFR_APP_PASSWORD: ${{ secrets.KOOFR_APP_PASSWORD }}
-      BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BACKUP_BROKER_URL: https://offorodo-space-api.jayswalnikhil97.workers.dev
+      BACKUP_WORKFLOW: restore
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
