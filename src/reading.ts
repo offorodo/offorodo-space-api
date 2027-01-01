@@ -92,7 +92,7 @@ async function saveContent(env: Env, userId: string, bookmark: { id: string; url
 }
 
 /** Extracts with Instaparser when configured; local Readability remains a development/fallback path. */
-async function parseWithInstaparser(apiKey: string, source: string): Promise<Body> {
+async function parseWithInstaparser(apiKey: string, source: string): Promise<{ content: string; format: string; title: string; author: string; site_name: string; excerpt: string; language: string; word_count: number; cover_url: string | null }> {
   const url = publicUrl(source).href;
   let response: Response;
   try {
@@ -160,7 +160,10 @@ async function fetchArticle(env: Env, userId: string, bookmark: { id: string; ur
         : await extractArticle(bookmark.url);
       const saved = await saveContent(env, userId, bookmark, found);
       if (!saved.ok) await failed("not_stored", "The article could not be stored.");
-      else await run("UPDATE articles SET cover_url=? WHERE bookmark_id=?", (typeof found.cover_url === "string" ? found.cover_url : null) ?? (found.content.match(/<img src="([^"]+)"/)?.[1]?.replace(/&amp;/g, "&") ?? found.content.match(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/)?.[1] ?? null), bookmark.id);
+      else {
+        await run("UPDATE articles SET cover_url=? WHERE bookmark_id=?", (typeof found.cover_url === "string" ? found.cover_url : null) ?? (found.content.match(/<img src="([^"]+)"/)?.[1]?.replace(/&amp;/g, "&") ?? found.content.match(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/)?.[1] ?? null), bookmark.id);
+        if (typeof found.title === "string" && found.title.trim()) await run("UPDATE bookmarks SET title=? WHERE id=? AND title=?", found.title.slice(0, 200), bookmark.id, bookmark.url.slice(0, 200));
+      }
       return saved;
     } catch (e) {
       const known = e instanceof ExtractError;
