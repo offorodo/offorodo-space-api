@@ -89,6 +89,8 @@ function verify() {
   const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
   const sql = readFileSync(join(dir, "d1.sql"));
   const problems = [];
+  if (!Array.isArray(manifest.files) || !Array.isArray(manifest.missing)) die("Backup manifest is invalid.");
+  if (manifest.missing.length) problems.push(`${manifest.missing.length} referenced object(s) were missing when the backup was created`);
   if (sha(sql) !== manifest.sql_sha256) die("d1.sql does not match its checksum");
   const db = open(sql.toString());
   if (db.prepare("PRAGMA integrity_check").get().integrity_check !== "ok") problems.push("database integrity check failed");
@@ -112,7 +114,7 @@ if (command === "verify") verify();
 if (command === "restore") {
   if (flag("--confirm") !== "restore") die("Restore writes new file objects. Add: --confirm restore");
   const { files } = verify();
-  const { put } = await import("@vercel/blob");
+  const { get, put } = await import("@vercel/blob");
   const updates = [];
   for (const file of files) {
     const data = readFileSync(fileFor(dir, file.pathname));
