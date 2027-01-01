@@ -147,7 +147,7 @@ async function saveToReading(env: Env, userId: string, body: Body, guest: boolea
     article = true;
     browserContentSaved = true;
     // Use the first safe Markdown image as the library card's cover, as server extraction does.
-    const image = body.content.match(/!\\[[^\\]]*\\]\\((https?:\\/\\/[^)\\s]+)\\)/)?.[1];
+    const image = body.content.match(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/)?.[1];
     if (image) await env.DB.prepare("UPDATE articles SET cover_url=? WHERE bookmark_id=?").bind(image, id).run();
   } else if (!article) {
     article = (await fetchArticle(env, userId, { id, url })).ok;
