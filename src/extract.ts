@@ -1,6 +1,7 @@
 /** Fetches a public page without credentials and reduces it to a small allowlist of HTML. */
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
+import { Defuddle } from "defuddle/node";
 
 const MAX_PAGE_BYTES = 3_000_000;
 export class ExtractError extends Error { constructor(public code: string, message: string) { super(message); } }
@@ -93,4 +94,33 @@ export async function extractArticle(source: string) {
   if (!content || words < 50) fail("no_content", "No readable article was found. The page may need JavaScript or a sign-in.");
   return { content, format: "html", title: parsed!.title, author: parsed!.byline, site_name: parsed!.siteName,
     excerpt: parsed!.excerpt, language: parsed!.lang || language, word_count: words };
+}
+
+
+/** Extract from the live DOM supplied by the browser, preserving logged-in page content. */
+export async function extractArticleFromHtml(rawHtml: string, source: string) {
+  const url = publicUrl(source);
+  if (typeof rawHtml !== "string" || !rawHtml.trim()) fail("no_content", "The browser did not provide page content.");
+  if (new TextEncoder().encode(rawHtml).length > 5_000_000) fail("content_too_large", "The page is too large to clip.");
+  const { document } = parseHTML(rawHtml);
+  let parsed: any;
+  try { parsed = await Defuddle(document as any, url.href, { useAsync: false }); }
+  catch { return fail("extraction_failed", "Defuddle could not extract this page."); }
+  const sourceContent = typeof parsed?.content === "string" ? parsed.content.trim() : "";
+  if (!sourceContent) fail("no_content", "Defuddle did not find readable article content.");
+  const wrapped = parseHTML(`<!doctype html><html><body>${sourceContent}</body></html>`);
+  const content = clean(wrapped.document.body, url);
+  const plain = content.replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, " ").replace(/\\s+/g, " ").trim();
+  const wordCount = Number.isInteger(parsed.wordCount) ? parsed.wordCount : plain.split(" ").filter(Boolean).length;
+  if (!content || wordCount < 30) fail("no_content", "Defuddle did not find enough readable article content. The page may be a sign-in or paywall screen.");
+  return {
+    content, format: "html",
+    title: typeof parsed.title === "string" ? parsed.title : "",
+    author: typeof parsed.author === "string" ? parsed.author : "",
+    site_name: typeof parsed.site === "string" ? parsed.site : url.hostname,
+    excerpt: typeof parsed.description === "string" ? parsed.description : "",
+    language: typeof parsed.language === "string" ? parsed.language : "",
+    word_count: wordCount,
+    cover_url: typeof parsed.image === "string" && /^https:\\/\\//i.test(parsed.image) ? parsed.image : null,
+  };
 }
