@@ -21,6 +21,7 @@ jobs:
       - run: npm run check
       - name: Check backup and recovery scripts
         run: |
+          node --check scripts/backup-broker.mjs
           node --check scripts/backup.mjs
           node --check scripts/koofr-backup.mjs
           node --check scripts/restore-d1.mjs
