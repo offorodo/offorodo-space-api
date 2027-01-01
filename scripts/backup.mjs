@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Full backup of D1 and private Blob, with checksums. Needs BLOB_READ_WRITE_TOKEN.
+// Full backup of D1, private Blob, and Koofr Library objects via the authenticated Worker broker.
 //   node scripts/backup.mjs create  <new-dir> [--reuse <older-dir>] [--sql <existing-export.sql>]
 //   node scripts/backup.mjs verify  <dir>
 //   node scripts/backup.mjs restore <dir>      --confirm restore     (copies files to new paths; restore D1 with restore-d1.mjs)
@@ -17,8 +17,6 @@ if (!["create", "verify", "restore"].includes(command) || !dir) die("usage: back
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 // Stored under the hash of the Blob path, so no path can escape the backup folder.
 const fileFor = (root, pathname) => join(root, "blobs", sha(pathname));
-const koofrRoot = "https://app.koofr.net/dav/Koofr";
-const koofrAuth = () => { const user = process.env.KOOFR_USER, password = process.env.KOOFR_APP_PASSWORD; if (!user || !password) die("Set KOOFR_USER and KOOFR_APP_PASSWORD to back up Koofr Library files."); return "Basic " + Buffer.from(user + ":" + password).toString("base64"); };
 async function koofrFile(method, pathname, body) { const route = process.env.BACKUP_WORKFLOW === "restore" ? "restore/koofr" : "koofr"; const response = await broker(route + "?path=" + encodeURIComponent(pathname), { method, body: method === "PUT" ? body : undefined, headers: body ? { "content-type": "application/octet-stream" } : {} }); return response; }
 
 function open(sql) {
