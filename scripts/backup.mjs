@@ -142,7 +142,7 @@ if (command === "restore") {
     const column = table === "library_files" ? "pathname" : table === "articles" ? "blob_pathname" : null;
     return table ? `UPDATE "${table}" SET "${column}"=${sqlLiteral(to)} WHERE "${column}"=${sqlLiteral(from)};` : null;
   }).filter(Boolean);
-  writeFileSync(join(dir, "restore-d1.sql"), readFileSync(join(dir, "d1.sql"), "utf8") + "\\n" + statements.join("\\n"), { mode: 0o600 });
+  writeFileSync(join(dir, "restore-d1.sql"), readFileSync(join(dir, "d1.sql"), "utf8") + String.fromCharCode(10) + statements.join(String.fromCharCode(10)), { mode: 0o600 });
   writeFileSync(join(dir, "restore-map.json"), JSON.stringify(updates, null, 2), { mode: 0o600 });
   console.log(`Restored and verified ${files.length} files under new paths. Existing objects were not overwritten.`);
 }
