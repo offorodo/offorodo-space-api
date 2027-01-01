@@ -1,0 +1,35 @@
+name: Backup to Koofr
+# Daily; Sunday and the 1st also keep weekly and monthly copies. "Run workflow" makes a manual one.
+on:
+  schedule:
+    - cron: "17 20 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: backup
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      KOOFR_USER: ${{ secrets.KOOFR_USER }}
+      KOOFR_APP_PASSWORD: ${{ secrets.KOOFR_APP_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - run: npm ci
+      - name: Create and verify
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+        # This repository's logs are public, so file paths are never printed.
+        run: |
+          node scripts/backup.mjs create backup > /dev/null 2>&1 || { echo "::error::Backup could not be created"; exit 1; }
+          node scripts/backup.mjs verify backup > /dev/null 2>&1 || { echo "::error::Backup is incomplete or damaged"; exit 1; }
+          cp -r migrations wrangler.jsonc backup/
+          tar -czf "offorodo-$(date -u +%Y-%m-%dT%H-%M-%SZ).tar.gz" -C backup .
+      - run: node scripts/koofr-backup.mjs push offorodo-*.tar.gz

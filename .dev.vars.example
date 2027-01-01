@@ -9,3 +9,7 @@ ARTICLE_STORAGE_LIMIT_BYTES=
 
 # Optional Instaparser Article API key. When set, Reading saves use Instapaper's parser.
 INSTAPARSER_API_KEY=
+
+# Koofr (Library storage). Account email and an app password from Koofr, Preferences, Password. Secrets.
+KOOFR_USER=
+KOOFR_APP_PASSWORD=

@@ -2,7 +2,7 @@
 // Full backup of D1 and private Blob, with checksums. Needs BLOB_READ_WRITE_TOKEN.
 //   node scripts/backup.mjs create  <new-dir> [--reuse <older-dir>] [--sql <existing-export.sql>]
 //   node scripts/backup.mjs verify  <dir>
-//   node scripts/backup.mjs restore <dir>      (re-uploads the files; restore D1 with wrangler first)
+//   node scripts/backup.mjs restore <dir>      --confirm overwrite   (re-uploads the files; restore D1 with wrangler first)
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -24,9 +24,34 @@ function open(sql) {
   db.exec(sql);
   return db;
 }
+/** Rewrites the export without sign-in data, password or PIN hashes, or stored provider keys. */
+function scrub(text) {
+  const db = open(text);
+  const drop = ["sessions", "guest_sessions", "guest_passes", "recovery_codes", "password_resets", "login_attempts", "worker_credentials", "idempotency_keys", "provider_credentials", "infra_accounts"];
+  const objects = db.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").all();
+  const tables = objects.filter((o) => o.type === "table");
+  const has = (name) => tables.some((t) => t.name === name);
+  // Triggers must not fire while rows are removed.
+  for (const o of objects) if (o.type === "trigger") db.exec(`DROP TRIGGER "${o.name}"`);
+  for (const name of drop) if (has(name)) db.exec(`DELETE FROM "${name}"`);
+  for (const [table, column] of [["users", "password_hash"], ["files", "note_lock_hash"], ["jobs", "lease_token_hash"]]) {
+    if (has(table) && db.prepare(`PRAGMA table_info("${table}")`).all().some((c) => c.name === column)) db.exec(`UPDATE "${table}" SET "${column}"=NULL`);
+  }
+  // Rows that pointed at something removed above.
+  for (let bad; (bad = db.prepare("PRAGMA foreign_key_check").all()).length;) for (const row of bad) db.prepare(`DELETE FROM "${row.table}" WHERE rowid=?`).run(row.rowid);
+  const out = ["PRAGMA defer_foreign_keys=TRUE;", ...tables.map((t) => `${t.sql};`)];
+  for (const { name } of tables) {
+    const columns = db.prepare(`PRAGMA table_info("${name}")`).all().map((c) => `"${c.name}"`);
+    const values = columns.map((c) => `quote(${c})`).join(` || ',' || `);
+    for (const { v } of db.prepare(`SELECT ${values} AS v FROM "${name}"`).all()) out.push(`INSERT INTO "${name}" (${columns.join(",")}) VALUES(${v});`);
+  }
+  out.push(...objects.filter((o) => o.type !== "table").map((o) => `${o.sql};`));
+  return out.join("\n") + "\n";
+}
+
 const wanted = (db) => [
   ...db.prepare("SELECT blob_pathname AS pathname, content_sha256 AS hash, content_bytes AS size, 'text/plain; charset=utf-8' AS type FROM articles WHERE blob_pathname IS NOT NULL").all(),
-  ...db.prepare("SELECT pathname, NULL AS hash, size, mime AS type FROM library_files").all(),
+  ...db.prepare("SELECT pathname, NULL AS hash, size, mime AS type FROM library_files WHERE pathname NOT LIKE 'koofr/%'").all(),
 ];
 
 if (command === "create") {
@@ -35,6 +60,7 @@ if (command === "create") {
   const sqlFile = join(dir, "d1.sql");
   if (flag("--sql")) copyFileSync(flag("--sql"), sqlFile);
   else if (spawnSync("npx", ["wrangler", "d1", "export", "offorodo-space-db", "--remote", "--output", sqlFile], { stdio: "inherit", shell: process.platform === "win32" }).status !== 0) die("D1 export failed.");
+  writeFileSync(sqlFile, scrub(readFileSync(sqlFile, "utf8")), { mode: 0o600 });
   const sql = readFileSync(sqlFile);
   const files = [], missing = [];
   for (const item of wanted(open(sql.toString()))) {
@@ -82,6 +108,7 @@ function verify() {
 
 if (command === "verify") verify();
 if (command === "restore") {
+  if (flag("--confirm") !== "overwrite") die("This overwrites files in Blob. Add: --confirm overwrite");
   const { files } = verify();
   const { put } = await import("@vercel/blob");
   for (const file of files) {

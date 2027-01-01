@@ -29,6 +29,9 @@ export interface Env {
   /** Secret. Read-write token of the private Blob store that holds article bodies. */
   BLOB_READ_WRITE_TOKEN?: string;
   ARTICLE_STORAGE_LIMIT_BYTES?: string;
+  /** Secrets. Koofr account email and an app password for WebDAV. */
+  KOOFR_USER?: string;
+  KOOFR_APP_PASSWORD?: string;
 }
 
 const API_VERSION = "v1";

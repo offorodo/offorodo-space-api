@@ -20,6 +20,8 @@ export const GUEST_ALLOWED: Record<"always" | Section, string[]> = {
     // Open to every visitor already.
     "GET /api/v1/public/theme", "GET /api/v1/public/homepage", "GET /api/v1/public/collections",
     "GET /api/v1/public/bookmarks", "GET /api/v1/public/projects", "GET /api/v1/public/library", "GET /api/v1/public/library/:id",
+    // Checks publication or the Library section itself.
+    "GET /api/v1/library/:id/content",
   ],
   notes: [
     "GET /api/v1/vaults", "POST /api/v1/vaults",
