@@ -2,7 +2,7 @@
 import { currentSession, requireMutation, id as newId, json, error, sha256, type Env } from "./index";
 import { readingHistory, readingStats } from "./stats";
 import { hit } from "./security";
-import { extractArticle, extractArticleFromHtml, ExtractError, publicUrl } from "./extract";
+import { extractArticle, extractArticleFromHtml, ExtractError } from "./extract";
 import { deleteBlobs, newPathname, purgeBlobs, putArticle, readArticle, StorageError } from "./blob";
 
 export const MAX_CONTENT_BYTES = 2_000_000;
