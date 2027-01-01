@@ -56,7 +56,7 @@ jobs:
         run: |
           echo "## Recovery prepared" >> "$GITHUB_STEP_SUMMARY"
           echo "The selected snapshot was verified and restored into a **new D1 database**. Production D1 was not overwritten and no deployment was performed." >> "$GITHUB_STEP_SUMMARY"
-          node -e 'const r=require("./restore/restore-result.json"); console.log("- Database: "+r.database_name); console.log("- Database ID: "+r.database_id); console.log("- Created: "+r.created_at)' >> "$GITHUB_STEP_SUMMARY"
+          node -e 'const r=require("./restore/restore-result.json"); console.log("- Database: "+r.database_name); console.log("- Database ID: "+r.database_id); console.log("- Restored objects: "+r.restored_objects); console.log("- Created: "+r.created_at)' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: offorodo-restore-details
