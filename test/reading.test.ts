@@ -319,34 +319,23 @@ describe("Reading is separate from Bookmarks", () => {
     expect((await call("GET", "bookmarks")).data).toHaveLength(1);
     expect((await call("GET", "reading/library")).data).toHaveLength(1);
   });
-  it("uses Instaparser for URL-only Reading saves and stores HTML for the Reader", async () => {
-    env.INSTAPARSER_API_KEY = "instaparser-test-key";
-    const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
-      url: "https://example.test/clean-story",
-      title: "Clean story",
-      site_name: "Example Journal",
-      author: "A. Writer",
-      description: "A concise excerpt",
-      words: 260,
-      thumbnail: "https://cdn.example.test/cover.jpg",
-      images: ["https://cdn.example.test/cover.jpg", "https://cdn.example.test/chart.png"],
-      html: '<h2>Clean story</h2><p>' + "A clean paragraph about useful reporting. ".repeat(30) + '</p><figure><img src="https://cdn.example.test/chart.png" alt="Chart"></figure>',
-    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  it("uses Readability for URL-only Reading saves and stores HTML for the Reader", async () => {
+    const html = '<html><head><title>Clean story</title></head><body><nav>Navigation</nav><article><h1>Clean story</h1><p>' +
+      "A clean paragraph about useful reporting. ".repeat(35) +
+      '</p></article></body></html>';
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(html, {
+      status: 200, headers: { "Content-Type": "text/html" },
+    }));
     const saved = await call("POST", "reading/save", { url: "https://example.test/clean-story" });
     expect(saved.status).toBe(201);
     expect(saved.data).toMatchObject({ article: true, created: true });
     expect(request).toHaveBeenCalledTimes(1);
-    const [endpoint, init] = request.mock.calls[0]!;
-    expect(endpoint).toBe("https://www.instaparser.com/api/1/article");
-    expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer instaparser-test-key" });
-    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ url: "https://example.test/clean-story", output: "html", use_cache: true });
+    expect(String(request.mock.calls[0]![0])).toBe("https://example.test/clean-story");
     const article = await call("GET", `reading/bookmarks/${saved.data.id}/content`);
     expect(article.data).toMatchObject({ format: "html" });
-    expect(article.data.content).toContain("<h2>Clean story</h2>");
-    expect((await call("GET", "reading/library")).data[0]).toMatchObject({
-      title: "Clean story", author: "A. Writer", excerpt: "A concise excerpt",
-      word_count: 260, cover_url: "https://cdn.example.test/cover.jpg",
-    });
+    expect(article.data.content).toContain("<p>A clean paragraph about useful reporting.");
+    expect(article.data.content).not.toContain("Navigation");
+    expect((await call("GET", "reading/library")).data[0].title).toBe("Clean story");
   });
   it("keeps the entry and highlight when the page cannot be fetched", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 403 }));
