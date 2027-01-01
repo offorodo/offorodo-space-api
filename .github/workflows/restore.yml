@@ -38,10 +38,13 @@ jobs:
           node-version: 22.19.0
       - run: npm ci
       - name: Download and verify selected archive
+        env:
+          RESTORE_TIER: ${{ inputs.tier }}
+          RESTORE_ARCHIVE: ${{ inputs.archive }}
         run: |
-          case "${{ inputs.tier }}" in daily|weekly|monthly) ;; *) echo "::error::Invalid backup tier"; exit 1;; esac
-          case "${{ inputs.archive }}" in offorodo-*.tar.gz) ;; *) echo "::error::Invalid archive filename"; exit 1;; esac
-          node scripts/koofr-backup.mjs pull "${{ inputs.tier }}/${{ inputs.archive }}" selected-backup.tar.gz
+          case "$RESTORE_TIER" in daily|weekly|monthly) ;; *) echo "::error::Invalid backup tier"; exit 1;; esac
+          case "$RESTORE_ARCHIVE" in offorodo-*.tar.gz) ;; *) echo "::error::Invalid archive filename"; exit 1;; esac
+          node scripts/koofr-backup.mjs pull "$RESTORE_TIER/$RESTORE_ARCHIVE" selected-backup.tar.gz
           mkdir restore
           tar -xzf selected-backup.tar.gz -C restore
           node scripts/backup.mjs verify restore
