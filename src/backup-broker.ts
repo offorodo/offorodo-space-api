@@ -55,8 +55,9 @@ async function blob(env: Env, pathname: string, method: "GET" | "PUT", request: 
     if (!result?.stream) return fail(404);
     return new Response(result.stream, { headers: { "content-type": result.blob.contentType || "application/octet-stream", "cache-control": "no-store" } });
   }
+  if (!request.body) return fail(400);
   const result = await put(pathname, request.body, { access: "private", token: env.BLOB_READ_WRITE_TOKEN, addRandomSuffix: false, contentType: request.headers.get("content-type") || "application/octet-stream" });
-  return json({ pathname: result.pathname, size: result.size });
+  return json({ pathname: result.pathname, uploaded: true });
 }
 
 export async function backupBrokerRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
@@ -83,8 +84,9 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
     }
     if (path === "restore/d1/import" && request.method === "POST") {
       const body = await request.json() as { database_id?: string; action?: string; etag?: string; filename?: string; bookmark?: string };
-      if (!body.database_id || !/^[0-9a-f-]{36}$/.test(body.database_id) || !["init", "ingest", "poll"].includes(String(body.action))) return fail(400);
-      const payload: Record<string, string> = { action: body.action };
+      const action = body.action;
+      if (!body.database_id || !/^[0-9a-f-]{36}$/.test(body.database_id) || (action !== "init" && action !== "ingest" && action !== "poll")) return fail(400);
+      const payload: Record<string, string> = { action };
       if (body.action === "init" && body.etag && /^[a-f0-9]{32}$/.test(body.etag)) payload.etag = body.etag;
       else if (body.action === "ingest" && body.etag && body.filename) { payload.etag = body.etag; payload.filename = body.filename; }
       else if (body.action === "poll" && body.bookmark) payload.current_bookmark = body.bookmark;
