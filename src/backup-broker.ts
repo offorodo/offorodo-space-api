@@ -6,6 +6,7 @@ const REF = "refs/heads/main";
 const D1_ID = "647dd69b-6929-4083-9564-dd2e006d27cb";
 const CF_API = "https://api.cloudflare.com/client/v4";
 const KOofr = "https://app.koofr.net/dav/Koofr";
+let jwksCache: { keys: JsonWebKey[]; expiresAt: number } | null = null;
 const b64url = (value: string) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=")), c => c.charCodeAt(0));
 const decode = (value: string) => JSON.parse(new TextDecoder().decode(b64url(value))) as Record<string, unknown>;
 
@@ -25,10 +26,14 @@ async function verifyGitHubToken(request: Request, workflow: "backup" | "restore
     if (!["workflow_dispatch", "schedule"].includes(String(claims.event_name))) return false;
     if (typeof claims.exp !== "number" || claims.exp <= now || typeof claims.iat !== "number" || claims.iat > now + 30 || now - claims.iat > 300) return false;
     if (typeof claims.nbf === "number" && claims.nbf > now + 30) return false;
-    const jwksResponse = await fetch("https://token.actions.githubusercontent.com/.well-known/jwks");
-    if (!jwksResponse.ok) return false;
-    const jwks = await jwksResponse.json() as { keys?: JsonWebKey[] };
-    const jwk = jwks.keys?.find(key => (key as JsonWebKey & { kid?: string }).kid === header.kid);
+    if (!jwksCache || jwksCache.expiresAt <= now) {
+      const jwksResponse = await fetch("https://token.actions.githubusercontent.com/.well-known/jwks");
+      if (!jwksResponse.ok) return false;
+      const jwks = await jwksResponse.json() as { keys?: JsonWebKey[] };
+      if (!Array.isArray(jwks.keys) || !jwks.keys.length) return false;
+      jwksCache = { keys: jwks.keys, expiresAt: now + 3600 };
+    }
+    const jwk = jwksCache.keys.find(key => (key as JsonWebKey & { kid?: string }).kid === header.kid);
     if (!jwk) return false;
     const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
     return crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64url(parts[2]), new TextEncoder().encode(parts[0] + "." + parts[1]));
@@ -73,7 +78,8 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
       if (!response.ok || !data.success) return fail();
       if (data.result?.status === "error") return fail(502);
       if (data.result?.status === "complete" && data.result.result?.signed_url) return json({ status: "complete", signed_url: data.result.result.signed_url });
-      return json({ status: "active", bookmark: data.result?.at_bookmark }, 202);
+      if (!data.result?.at_bookmark) return fail();
+      return json({ status: "active", bookmark: data.result.at_bookmark }, 202);
     }
     if (path === "restore/d1/create" && request.method === "POST") {
       const body = await request.json() as { name?: string };
