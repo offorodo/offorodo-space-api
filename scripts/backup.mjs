@@ -18,6 +18,9 @@ const sha = (data) => createHash("sha256").update(data).digest("hex");
 // Stored under the hash of the Blob path, so no path can escape the backup folder.
 const fileFor = (root, pathname) => join(root, "blobs", sha(pathname));
 const token = () => process.env.BLOB_READ_WRITE_TOKEN || die("Set BLOB_READ_WRITE_TOKEN.");
+const koofrRoot = "https://app.koofr.net/dav/Koofr";
+const koofrAuth = () => { const user = process.env.KOOFR_USER, password = process.env.KOOFR_APP_PASSWORD; if (!user || !password) die("Set KOOFR_USER and KOOFR_APP_PASSWORD to back up Koofr Library files."); return "Basic " + Buffer.from(user + ":" + password).toString("base64"); };
+async function koofrFile(method, pathname, body) { const relative = pathname.slice("koofr/".length); const response = await fetch(koofrRoot + "/Offorodo/library/" + relative, { method, body, headers: { authorization: koofrAuth(), ...(body ? { "content-type": "application/octet-stream" } : {}) } }); if (!response.ok && !(method === "DELETE" && response.status === 404)) throw new Error("Koofr Library transfer failed."); return response; }
 
 function open(sql) {
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
@@ -51,7 +54,7 @@ function scrub(text) {
 
 const wanted = (db) => [
   ...db.prepare("SELECT blob_pathname AS pathname, content_sha256 AS hash, content_bytes AS size, 'text/plain; charset=utf-8' AS type FROM articles WHERE blob_pathname IS NOT NULL").all(),
-  ...db.prepare("SELECT pathname, NULL AS hash, size, mime AS type FROM library_files WHERE pathname NOT LIKE 'koofr/%'").all(),
+  ...db.prepare("SELECT pathname, NULL AS hash, size, mime AS type FROM library_files").all(),
 ];
 
 if (command === "create") {
@@ -71,8 +74,7 @@ if (command === "create") {
     if (data && item.hash && sha(data) !== item.hash) data = null;
     if (!data) {
       const { get } = await import("@vercel/blob");
-      const found = await get(item.pathname, { access: "private", token: token(), useCache: false }).catch(() => null);
-      data = found?.stream ? Buffer.from(await new Response(found.stream).arrayBuffer()) : null;
+      if (item.pathname.startsWith("koofr/")) { const found = await koofrFile("GET", item.pathname); data = Buffer.from(await found.arrayBuffer()); } else { const found = await get(item.pathname, { access: "private", token: token(), useCache: false }).catch(() => null); data = found?.stream ? Buffer.from(await new Response(found.stream).arrayBuffer()) : null; }
     }
     if (!data) { missing.push(item.pathname); continue; }
     writeFileSync(target, data, { mode: 0o600 });
@@ -112,7 +114,7 @@ if (command === "restore") {
   const { files } = verify();
   const { put } = await import("@vercel/blob");
   for (const file of files) {
-    await put(file.pathname, readFileSync(fileFor(dir, file.pathname)), { access: "private", token: token(), addRandomSuffix: false, allowOverwrite: true, contentType: file.type });
+    if (file.pathname.startsWith("koofr/")) await koofrFile("PUT", file.pathname, readFileSync(fileFor(dir, file.pathname))); else await put(file.pathname, readFileSync(fileFor(dir, file.pathname)), { access: "private", token: token(), addRandomSuffix: false, allowOverwrite: true, contentType: file.type });
   }
   console.log(`Restored ${files.length} files.`);
 }
