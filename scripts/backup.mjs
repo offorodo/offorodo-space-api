@@ -2,7 +2,7 @@
 // Full backup of D1 and private Blob, with checksums. Needs BLOB_READ_WRITE_TOKEN.
 //   node scripts/backup.mjs create  <new-dir> [--reuse <older-dir>] [--sql <existing-export.sql>]
 //   node scripts/backup.mjs verify  <dir>
-//   node scripts/backup.mjs restore <dir>      --confirm overwrite   (re-uploads the files; restore D1 with wrangler first)
+//   node scripts/backup.mjs restore <dir>      --confirm restore     (copies files to new paths; restore D1 with restore-d1.mjs)
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -110,21 +110,39 @@ function verify() {
 
 if (command === "verify") verify();
 if (command === "restore") {
-  if (flag("--confirm") !== "overwrite") die("This overwrites files in Blob. Add: --confirm overwrite");
+  if (flag("--confirm") !== "restore") die("Restore writes new file objects. Add: --confirm restore");
   const { files } = verify();
   const { put } = await import("@vercel/blob");
+  const updates = [];
   for (const file of files) {
     const data = readFileSync(fileFor(dir, file.pathname));
-    if (file.pathname.startsWith("koofr/")) {
-      await koofrFile("PUT", file.pathname, data);
-      const check = await koofrFile("GET", file.pathname);
+    const extension = /\\.[a-z0-9]{1,8}$/i.exec(file.pathname)?.[0] ?? "";
+    let destination;
+    if (file.pathname.startsWith("koofr/")) destination = `koofr/${crypto.randomUUID()}${extension}`;
+    else if (file.pathname.startsWith("articles/")) destination = `articles/${file.pathname.split("/")[1]}/${crypto.randomUUID()}.txt`;
+    else if (file.pathname.startsWith("library/")) destination = `library/${crypto.randomUUID()}/file${extension}`;
+    else destination = `restored/${crypto.randomUUID()}/${file.pathname.split("/").pop()}`;
+
+    if (destination.startsWith("koofr/")) {
+      await koofrFile("PUT", destination, data);
+      const check = await koofrFile("GET", destination);
       if (sha(Buffer.from(await check.arrayBuffer())) !== file.sha256) die("Koofr restore verification failed.");
     } else {
-      await put(file.pathname, data, { access: "private", token: token(), addRandomSuffix: false, allowOverwrite: true, contentType: file.type });
-      const check = await get(file.pathname, { access: "private", token: token(), useCache: false });
+      await put(destination, data, { access: "private", token: token(), addRandomSuffix: false, contentType: file.type });
+      const check = await get(destination, { access: "private", token: token(), useCache: false });
       const restored = check.stream ? Buffer.from(await new Response(check.stream).arrayBuffer()) : null;
       if (!restored || sha(restored) !== file.sha256) die("Blob restore verification failed.");
     }
+    updates.push({ from: file.pathname, to: destination });
   }
-  console.log(`Restored and verified ${files.length} files.`);
+
+  const sqlLiteral = (value) => "'" + value.replace(/'/g, "''") + "'";
+  const statements = updates.map(({ from, to }) => {
+    const table = from.startsWith("koofr/") || from.startsWith("library/") ? "library_files" : from.startsWith("articles/") ? "articles" : null;
+    const column = table === "library_files" ? "pathname" : table === "articles" ? "blob_pathname" : null;
+    return table ? `UPDATE "${table}" SET "${column}"=${sqlLiteral(to)} WHERE "${column}"=${sqlLiteral(from)};` : null;
+  }).filter(Boolean);
+  writeFileSync(join(dir, "restore-d1.sql"), readFileSync(join(dir, "d1.sql"), "utf8") + "\\n" + statements.join("\\n"), { mode: 0o600 });
+  writeFileSync(join(dir, "restore-map.json"), JSON.stringify(updates, null, 2), { mode: 0o600 });
+  console.log(`Restored and verified ${files.length} files under new paths. Existing objects were not overwritten.`);
 }
