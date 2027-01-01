@@ -334,7 +334,7 @@ describe("Reading is separate from Bookmarks", () => {
     };
     const saved = await call("POST", "reading/save", body);
     expect(saved.status).toBe(201);
-    expect(saved.data).toMatchObject({ created: true, article: true });
+    expect(saved.data).toMatchObject({ created: true, article: true, browser_content_saved: true });
     expect(network).not.toHaveBeenCalled();
     const stored = await call("GET", `reading/bookmarks/${saved.data.id}/content`);
     expect(stored.data).toMatchObject({ format: "markdown", content: body.content });
