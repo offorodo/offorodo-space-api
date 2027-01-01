@@ -61,7 +61,17 @@ if (command === "create") {
   mkdirSync(join(dir, "blobs"), { recursive: true, mode: 0o700 });
   const sqlFile = join(dir, "d1.sql");
   if (flag("--sql")) copyFileSync(flag("--sql"), sqlFile);
-  else {\n    let state = await brokerJson("d1/export", {});\n    for (let attempt = 0; state.status !== "complete" && attempt < 120; attempt++) {\n      await new Promise(resolve => setTimeout(resolve, 1500));\n      state = await brokerJson("d1/export", state.bookmark ? { bookmark: state.bookmark } : {});\n    }\n    if (state.status !== "complete" || typeof state.signed_url !== "string") die("D1 export did not complete.");\n    const exported = await fetch(state.signed_url);\n    if (!exported.ok) die("D1 export download failed.");\n    writeFileSync(sqlFile, Buffer.from(await exported.arrayBuffer()), { mode: 0o600 });\n  }
+  else {
+    let state = await brokerJson("d1/export", {});
+    for (let attempt = 0; state.status !== "complete" && attempt < 120; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      state = await brokerJson("d1/export", state.bookmark ? { bookmark: state.bookmark } : {});
+    }
+    if (state.status !== "complete" || typeof state.signed_url !== "string") die("D1 export did not complete.");
+    const exported = await fetch(state.signed_url);
+    if (!exported.ok) die("D1 export download failed.");
+    writeFileSync(sqlFile, Buffer.from(await exported.arrayBuffer()), { mode: 0o600 });
+  }
   writeFileSync(sqlFile, scrub(readFileSync(sqlFile, "utf8")), { mode: 0o600 });
   const sql = readFileSync(sqlFile);
   const files = [], missing = [];
