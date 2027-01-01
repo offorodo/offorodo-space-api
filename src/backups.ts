@@ -1,4 +1,4 @@
-import { currentSession, requireMutation, json, type Env } from "./index";
+import { bodyJson, currentSession, requireMutation, json, type Env } from "./index";
 
 const reply = (data: unknown, status = 200) => json({ data }, status);
 const fail = (status: number) => json({ error: { code: "backup_error", message: "Backup request failed." } }, status);
@@ -19,7 +19,6 @@ async function github(env: Env, path: string, init: RequestInit = {}) {
   });
 }
 
-
 async function koofrArchives(env: Env) {
   if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return [];
   const auth = "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD);
@@ -27,7 +26,8 @@ async function koofrArchives(env: Env) {
   for (const tier of ["daily", "weekly", "monthly"]) {
     try {
       const response = await fetch("https://app.koofr.net/dav/Koofr/Offorodo/backups/" + tier, {
-        method: "PROPFIND", headers: { authorization: auth, depth: "1", "content-type": "application/xml" },
+        method: "PROPFIND",
+        headers: { authorization: auth, depth: "1", "content-type": "application/xml" },
         body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>',
       });
       if (!response.ok) continue;
@@ -47,24 +47,37 @@ async function koofrArchives(env: Env) {
 }
 
 export async function backupRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
-  if (url.pathname !== "/api/v1/backups" && url.pathname !== "/api/v1/backups/run") return null;
+  if (!["/api/v1/backups", "/api/v1/backups/run", "/api/v1/backups/restore"].includes(url.pathname)) return null;
   const session = await currentSession(request, env);
   if (!session) return fail(401);
   if (session.guest || session.role !== "owner") return fail(403);
+
   if (request.method === "GET" && url.pathname === "/api/v1/backups") {
     try {
-      const response = await github(env, "/repos/" + REPO + "/actions/workflows/backup.yml/runs?per_page=30");
-      if (!response.ok) return fail(response.status === 401 || response.status === 403 ? 503 : 502);
-      const data = await response.json() as { workflow_runs?: Array<Record<string, unknown>> };
+      const [backupResponse, restoreResponse] = await Promise.all([
+        github(env, "/repos/" + REPO + "/actions/workflows/backup.yml/runs?per_page=30"),
+        github(env, "/repos/" + REPO + "/actions/workflows/restore.yml/runs?per_page=10"),
+      ]);
+      if (!backupResponse.ok || !restoreResponse.ok) {
+        const status = [backupResponse, restoreResponse].some((r) => r.status === 401 || r.status === 403) ? 503 : 502;
+        return fail(status);
+      }
+      const backupData = await backupResponse.json() as { workflow_runs?: Array<Record<string, unknown>> };
+      const restoreData = await restoreResponse.json() as { workflow_runs?: Array<Record<string, unknown>> };
       const archives = await koofrArchives(env);
-      const runs = (data.workflow_runs ?? []).map((run) => ({
+      const mapRun = (run: Record<string, unknown>) => ({
         id: run.id, status: run.status, conclusion: run.conclusion,
         created_at: run.created_at, updated_at: run.updated_at,
         html_url: run.html_url, event: run.event,
-      }));
-      return reply({ runs, archives });
+      });
+      return reply({
+        runs: (backupData.workflow_runs ?? []).map(mapRun),
+        restores: (restoreData.workflow_runs ?? []).map(mapRun),
+        archives,
+      });
     } catch { return fail(503); }
   }
+
   if (request.method === "POST" && url.pathname === "/api/v1/backups/run") {
     const checked = await requireMutation(request, env);
     if (checked.response) return checked.response;
@@ -77,5 +90,26 @@ export async function backupRoutes(request: Request, env: Env, url: URL): Promis
       return reply({ queued: true }, 202);
     } catch { return fail(503); }
   }
+
+  if (request.method === "POST" && url.pathname === "/api/v1/backups/restore") {
+    const checked = await requireMutation(request, env);
+    if (checked.response) return checked.response;
+    if (checked.session.guest || checked.session.role !== "owner") return fail(403);
+    const body = await bodyJson(request);
+    const tier = body?.tier;
+    const archive = body?.archive;
+    if (!["daily", "weekly", "monthly"].includes(String(tier))
+      || typeof archive !== "string" || !/^offorodo-[\w-]+\.tar\.gz$/.test(archive)
+      || body?.confirmation !== "RESTORE TO NEW DATABASE") return fail(400);
+    try {
+      const response = await github(env, "/repos/" + REPO + "/actions/workflows/restore.yml/dispatches", {
+        method: "POST",
+        body: JSON.stringify({ ref: "main", inputs: { tier, archive, confirmation: "RESTORE TO NEW DATABASE" } }),
+      });
+      if (response.status !== 204) return fail(response.status === 401 || response.status === 403 ? 503 : 502);
+      return reply({ queued: true, tier, archive, production_overwritten: false }, 202);
+    } catch { return fail(503); }
+  }
+
   return fail(405);
 }

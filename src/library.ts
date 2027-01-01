@@ -57,7 +57,7 @@ async function storageSummary(request: Request, env: Env) {
   const session = await currentSession(request, env);
   if (!session) return fail(401);
   if (session.guest || session.role !== "owner") return fail(403);
-  const rows = await env.DB.prepare("SELECT CASE WHEN pathname LIKE 'koofr/%' THEN 'koofr' ELSE 'blob' END AS provider, COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes FROM library_files WHERE user_id=? AND deleted_at IS NULL GROUP BY provider")
+  const rows = await env.DB.prepare("SELECT CASE WHEN pathname LIKE 'koofr/%' THEN 'koofr' ELSE 'blob' END AS provider, COUNT(*) AS files, COALESCE(SUM(size),0) AS bytes FROM library_files WHERE user_id=? GROUP BY provider")
     .bind(session.user_id).all<{ provider: "koofr" | "blob"; files: number; bytes: number }>();
   const library = { koofr: { files: 0, bytes: 0 }, blob: { files: 0, bytes: 0 } };
   for (const row of rows.results) library[row.provider] = { files: Number(row.files), bytes: Number(row.bytes) };

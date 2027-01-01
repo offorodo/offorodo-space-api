@@ -1,28 +1,56 @@
 # Koofr storage and backups
 
-## Setup
-1. Koofr: Preferences, Password, App passwords. Make one for the Worker and one for backups.
-2. Worker: `npx wrangler secret put KOOFR_USER` and `npx wrangler secret put KOOFR_APP_PASSWORD`.
-3. GitHub, this repository, Settings, Secrets, Actions: `KOOFR_USER`, `KOOFR_APP_PASSWORD`, `BLOB_READ_WRITE_TOKEN`,
-   `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (D1 read/export on this account).
-4. Deploy the Worker first, then the frontend.
+## Credentials and setup
 
-## Library
-Owner uploads up to 100 MB go to Koofr when they are over 20 MB or are PDF, EPUB, M4B or archives. Others stay on Blob.
-Files live in `Offorodo/library`. The existing Library D1 records remain the source of truth for names, visibility and placement. Do not rename or move files directly in Koofr; the database holds their paths.
+Create a Koofr app password for the Worker and a separate app password for GitHub Actions.
 
-## Backups
-`Offorodo/backups/{daily,weekly,monthly}` keeps 7, 4 and 6. History: `node scripts/koofr-backup.mjs list`.
-A failed run shows in Actions and GitHub emails it. GitHub pauses schedules in a public repository after 60 days without activity.
-Each run downloads every Blob file, which counts against Blob transfer.
-Library files already in Koofr are not copied again, so they have no second copy. Their database records are backed up.
-Not included: sessions, password and PIN hashes, guest passes, recovery codes and connected provider keys. Archives are not encrypted.
+Worker secrets (Cloudflare):
+- `KOOFR_USER`: Koofr account email.
+- `KOOFR_APP_PASSWORD`: Koofr WebDAV app password.
+- `GITHUB_ACTIONS_TOKEN`: fine-grained token scoped to this repository with Actions read/write permission. The Worker uses it only to list workflow runs and dispatch backup/restore workflows.
 
-## Restore
-1. `node scripts/koofr-backup.mjs pull daily/<name> backup.tar.gz`, then `mkdir r && tar -xzf backup.tar.gz -C r`.
-2. `node scripts/backup.mjs verify r`
-3. Restore into a new, empty database, so production is untouched:
-   `npx wrangler d1 create offorodo-restore` then `npx wrangler d1 execute offorodo-restore --remote --file r/d1.sql`
-4. Restore both Vercel Blob and Koofr-backed Library originals: `node scripts/backup.mjs restore r --confirm overwrite` (requires both `BLOB_READ_WRITE_TOKEN` and Koofr credentials).
-5. Check the new database, then put its id in `wrangler.jsonc` and deploy. This is the step that replaces production.
-6. Reset the owner password (`scripts/reset-owner-password.mjs`). Set PIN locks, guest passes and provider keys again.
+GitHub Actions repository secrets:
+- `KOOFR_USER` and `KOOFR_APP_PASSWORD`: the backup app password.
+- `BLOB_READ_WRITE_TOKEN`: private Vercel Blob token.
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`: Cloudflare account and API token with D1 edit permission (backup export and creation of a separate recovery database).
+
+Set Worker values with `npx wrangler secret put <NAME>`. Add the Actions values under repository Settings → Secrets and variables → Actions. Deploy the Worker and frontend only after reviewing and merging their respective changes.
+
+## Existing Library storage
+
+The existing Library UI and D1 metadata remain authoritative. Owner uploads over 20 MB and supported document/archive types (PDF, EPUB, M4B and archives) are routed to Koofr; other files remain in private Vercel Blob. Koofr originals live under `Offorodo/library`. Library API operations keep provider paths server-side; credentials never reach the browser.
+
+Do not rename or move objects directly in Koofr or Blob: the Library database stores their paths. The Settings storage panel reports the per-provider Library file counts and sizes. Koofr quota is shown only when the WebDAV server returns quota properties.
+
+## Automated backups
+
+The GitHub Actions workflow runs daily. Sunday runs also create a weekly snapshot; the first day of each month also creates a monthly snapshot. Retention is 7 daily, 4 weekly and 6 monthly archives in `Offorodo/backups/{daily,weekly,monthly}`. A manual backup can be started from the existing Settings panel or GitHub Actions.
+
+Each archive contains:
+- a scrubbed D1 SQL export (schema and non-authentication application records);
+- every Vercel Blob object referenced by article records;
+- every Koofr-backed Library original;
+- a manifest with object paths, sizes and SHA-256 hashes;
+- migrations, Worker configuration and the recovery scripts.
+
+The backup job verifies the local database export and every object before archiving. Koofr verifies the uploaded archive against its SHA-256 sidecar before retention cleanup. A failed workflow is visible in Settings and GitHub Actions. GitHub may pause scheduled workflows in an inactive public repository.
+
+Authentication material is deliberately excluded: active sessions, guest sessions/passes, password hashes, recovery codes and stored provider credentials. Backups are not encrypted; access to the Koofr backup folder must be restricted to trusted administrators.
+
+## Restore a selected snapshot
+
+From Settings, choose a listed Koofr archive and type exactly `RESTORE TO NEW DATABASE`. The restore workflow:
+1. downloads the selected archive and verifies its SHA-256 sidecar;
+2. verifies the D1 export, manifest and all backed-up file hashes;
+3. creates a **new, separate D1 database** and imports the snapshot;
+4. copies the Blob and Koofr originals under new unique paths, reads each object back and verifies its checksum, and rewrites the recovered D1 references to those new paths.
+
+The restore adds new objects to Blob and Koofr; it does not overwrite existing file objects. The explicit confirmation is still required because the workflow writes to live storage. It does **not** overwrite the currently bound production D1 database or deploy anything. The old objects remain until an administrator chooses to clean them up after cutover. The workflow publishes the new database name and ID as a downloadable recovery artifact.
+
+After reviewing the recovery result, an administrator can decide whether to change the D1 database ID in `wrangler.jsonc`, restore any required authentication setup (owner password, PIN locks, guest passes and provider credentials), and perform a separately authorized deployment. The old production database remains intact until that deliberate cutover.
+
+CLI recovery remains available:
+1. `node scripts/koofr-backup.mjs pull daily/<archive-name> backup.tar.gz`
+2. Extract the archive into a directory and run `node scripts/backup.mjs verify <directory>`.
+3. Run `node scripts/backup.mjs restore <directory> --confirm restore` to copy and verify file objects under new paths and generate `restore-d1.sql`.
+4. Run `node scripts/restore-d1.mjs <directory>` to create and populate a new D1 database from `restore-d1.sql` (requires the Cloudflare token).
