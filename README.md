@@ -117,3 +117,13 @@ Optional: set the secret `FILE_KEY` here (`npx wrangler secret put FILE_KEY`) an
 ## Reading library
 
 Article storage, progress and highlights: see [docs/reading-library.md](docs/reading-library.md).
+
+## Instaparser (optional)
+
+To use Instapaper's article extraction engine for Reading saves, set the Worker secret:
+
+```bash
+npx wrangler secret put INSTAPARSER_API_KEY
+```
+
+Use an API key from the Instaparser dashboard. The key is used only by the Worker and must never be added to the frontend or browser extension. Without the secret, the existing local Readability extraction path remains active. See [docs/reading-library.md](docs/reading-library.md).
