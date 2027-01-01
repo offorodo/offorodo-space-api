@@ -15,7 +15,7 @@ const run = (args) => {
   return output;
 };
 
-const created = run(["d1", "create", databaseName, "--location-hint", "WNAM"]);
+const created = run(["d1", "create", databaseName]);
 const databaseId = created.match(/database_id\s*=\s*["']([0-9a-f-]{36})["']/i)?.[1]
   ?? created.match(/"database_id"\s*:\s*"([0-9a-f-]{36})"/i)?.[1];
 if (!databaseId) throw new Error("Created D1 database, but could not read its ID from Wrangler output.");
