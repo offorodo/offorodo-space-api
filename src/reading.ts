@@ -100,7 +100,7 @@ async function parseWithInstaparser(apiKey: string, source: string): Promise<Ext
     response = await fetch("https://www.instaparser.com/api/1/article", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ url, output: "markdown", use_cache: true }),
+      body: JSON.stringify({ url, output: "html", use_cache: true }),
       signal: AbortSignal.timeout(30_000),
     });
   } catch {
@@ -114,19 +114,17 @@ async function parseWithInstaparser(apiKey: string, source: string): Promise<Ext
   let parsed: Record<string, unknown>;
   try { parsed = await response.json() as Record<string, unknown>; }
   catch { throw new ExtractError("parser_invalid_response", "Instaparser returned an unreadable response."); }
-  const markdown = typeof parsed.markdown === "string" ? parsed.markdown.trim() : "";
-  const html = typeof parsed.html === "string" ? parsed.html.trim()
+  const content = typeof parsed.html === "string" ? parsed.html.trim()
     : typeof parsed.content === "string" ? parsed.content.trim() : "";
-  const content = markdown || html;
-  const plain = content.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/[#>*_()[\]-]/g, " ").trim();
-  if (!content || plain.split(/\s+/).filter(Boolean).length < 20)
+  const plain = content.replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, " ").replace(/\s+/g, " ").trim();
+  if (!content || plain.split(" ").filter(Boolean).length < 20)
     throw new ExtractError("no_content", "Instaparser did not find a readable article.");
   const images = Array.isArray(parsed.images) ? parsed.images.filter((v): v is string => typeof v === "string" && /^https:\/\//i.test(v)) : [];
   const thumbnail = typeof parsed.thumbnail === "string" && /^https:\/\//i.test(parsed.thumbnail) ? parsed.thumbnail : null;
   const wordCount = Number.isInteger(parsed.words) ? parsed.words as number
     : Number.isInteger(parsed.word_count) ? parsed.word_count as number : plain.split(/\s+/).filter(Boolean).length;
   return {
-    content, format: markdown ? "markdown" : "html",
+    content, format: "html",
     title: typeof parsed.title === "string" ? parsed.title : "",
     author: typeof parsed.author === "string" ? parsed.author : "",
     site_name: typeof parsed.site_name === "string" ? parsed.site_name : (typeof parsed.domain === "string" ? parsed.domain : ""),

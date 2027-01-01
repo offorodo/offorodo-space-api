@@ -319,7 +319,7 @@ describe("Reading is separate from Bookmarks", () => {
     expect((await call("GET", "bookmarks")).data).toHaveLength(1);
     expect((await call("GET", "reading/library")).data).toHaveLength(1);
   });
-  it("uses Instaparser for URL-only Reading saves and stores its Markdown output", async () => {
+  it("uses Instaparser for URL-only Reading saves and stores HTML for the Reader", async () => {
     env.INSTAPARSER_API_KEY = "instaparser-test-key";
     const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
       url: "https://example.test/clean-story",
@@ -330,7 +330,7 @@ describe("Reading is separate from Bookmarks", () => {
       words: 260,
       thumbnail: "https://cdn.example.test/cover.jpg",
       images: ["https://cdn.example.test/cover.jpg", "https://cdn.example.test/chart.png"],
-      markdown: "# Clean story\n\n" + "A clean paragraph about useful reporting. ".repeat(30) + "\n\n![Chart](https://cdn.example.test/chart.png)",
+      html: '<h2>Clean story</h2><p>' + "A clean paragraph about useful reporting. ".repeat(30) + '</p><figure><img src="https://cdn.example.test/chart.png" alt="Chart"></figure>',
     }), { status: 200, headers: { "Content-Type": "application/json" } }));
     const saved = await call("POST", "reading/save", { url: "https://example.test/clean-story" });
     expect(saved.status).toBe(201);
@@ -339,10 +339,10 @@ describe("Reading is separate from Bookmarks", () => {
     const [endpoint, init] = request.mock.calls[0]!;
     expect(endpoint).toBe("https://www.instaparser.com/api/1/article");
     expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer instaparser-test-key" });
-    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ url: "https://example.test/clean-story", output: "markdown", use_cache: true });
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ url: "https://example.test/clean-story", output: "html", use_cache: true });
     const article = await call("GET", `reading/bookmarks/${saved.data.id}/content`);
-    expect(article.data).toMatchObject({ format: "markdown" });
-    expect(article.data.content).toContain("# Clean story");
+    expect(article.data).toMatchObject({ format: "html" });
+    expect(article.data.content).toContain("<h2>Clean story</h2>");
     expect((await call("GET", "reading/library")).data[0]).toMatchObject({
       title: "Clean story", author: "A. Writer", excerpt: "A concise excerpt",
       word_count: 260, cover_url: "https://cdn.example.test/cover.jpg",
