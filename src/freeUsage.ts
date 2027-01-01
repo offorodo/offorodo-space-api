@@ -86,22 +86,27 @@ export async function freeUsage(provider: string, values: Values, resources: Res
       };
       const id = (await query("query { apiToken { workspaces { id } } }")).apiToken.workspaces[0]?.id;
       const c = (await query("query($id: String!) { workspace(workspaceId: $id) { customer { currentUsage creditBalance isTrialing billingPeriod { start end } } } }", { id })).workspace.customer;
-      out[0].used = c.currentUsage;
-      out[0].resetsAt = c.billingPeriod?.end ?? null;
-      if (c.isTrialing) out[0].note = `Trial, credit balance $${c.creditBalance}`;
+      if (c.isTrialing) {
+        // The trial is a one-time $5, so what is gone is $5 minus the balance, and nothing resets.
+        out[0].used = Math.max(0, 5 - c.creditBalance);
+        out[0].note = `Trial credit, does not reset. $${c.creditBalance.toFixed(2)} left`;
+      } else {
+        out[0].used = c.currentUsage;
+        out[0].resetsAt = c.billingPeriod?.end ?? null;
+      }
     });
     return out;
   }
   if (provider === "deplexo") {
     const api = "https://deplexo.com/user/api/v1";
     const out = [item("bw", "Data transfer", 100, "GB", monthly), item("build", "Build minutes", 100, "min", monthly)];
-    // Response fields aren't documented, so every number is passed on under its own name.
     await fill(out, async () => {
-      const walk = (x: any, path: string) => {
-        if (typeof x === "number") out.push(item(`raw_${path}`, path, 0, "", null, x));
-        else if (x && typeof x === "object" && !Array.isArray(x)) for (const [k, v] of Object.entries(x)) walk(v, path ? `${path}.${k}` : k);
-      };
-      walk(await get(`${api}/usage`), "");
+      const u = (await get(`${api}/usage`))?.aggregate;
+      if (!u) throw new Error("Deplexo returned no usage.");
+      const MiB = 1024 ** 2;
+      if (u.memBytes != null && u.memLimitBytes) out.push(item("ram", "RAM now", u.memLimitBytes / MiB, "MiB", null, u.memBytes / MiB));
+      if (u.cpuPct != null) out.push(item("cpu", "CPU now", 100, "%", null, u.cpuPct));
+      if (u.totalApps != null) out.push(item("apps", "Apps", 1, "", null, u.totalApps, `${u.liveCount ?? 0} running`));
     });
     return out;
   }
