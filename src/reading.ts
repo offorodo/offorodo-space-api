@@ -98,7 +98,7 @@ async function parseWithInstaparser(apiKey: string, source: string): Promise<{ c
   try {
     response = await fetch("https://www.instaparser.com/api/1/article", {
       method: "POST",
-      headers: { Authorization: \`Bearer \${apiKey}\`, "Content-Type": "application/json", Accept: "application/json" },
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ url, output: "markdown", use_cache: true }),
       signal: AbortSignal.timeout(30_000),
     });
