@@ -93,14 +93,14 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
       const data = await response.json() as { success?: boolean; result?: Record<string, unknown> };
       return response.ok && data.success ? json(data.result) : fail();
     }
-    if (["koofr", "restore/koofr"].includes(path) && ["GET", "PUT", "DELETE"].includes(request.method)) {
+    if (["koofr", "restore/koofr"].includes(path) && ["GET", "PUT", "DELETE", "PROPFIND"].includes(request.method)) {
       if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return fail(503);
       const pathname = safePath(url.searchParams.get("path"));
       if (!pathname || !(/^(koofr\/[0-9a-f-]{36}(\.[a-z0-9]{1,8})?|Offorodo\/backups\/(daily|weekly|monthly)\/offorodo-[\w-]+\.tar\.gz(\.sha256)?)$/i.test(pathname))) return fail(400);
       const remote = pathname.startsWith("koofr/") ? `${KOofr}/Offorodo/library/${pathname.slice(6)}` : `${KOofr}/${pathname}`;
-      const response = await fetch(remote, { method: request.method, headers: { authorization: "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD), ...(request.body ? { "content-type": "application/octet-stream" } : {}) }, body: request.method === "PUT" ? request.body : undefined });
+      const response = await fetch(remote, { method: request.method, headers: { authorization: "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD), ...(request.method === "PROPFIND" ? { depth: "1" } : {}), ...(request.method === "PUT" ? { "content-type": "application/octet-stream" } : {}) }, body: request.method === "PUT" ? request.body : undefined });
       if (!response.ok) return fail(response.status === 404 ? 404 : 502);
-      return request.method === "GET" ? new Response(response.body, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } }) : json({ ok: true });
+      return request.method === "GET" || request.method === "PROPFIND" ? new Response(response.body, { headers: { "content-type": response.headers.get("content-type") || "application/octet-stream", "cache-control": "no-store" } }) : json({ ok: true });
     }
     if (["blob", "restore/blob"].includes(path) && ["GET", "PUT"].includes(request.method)) {
       const pathname = safePath(url.searchParams.get("pathname"));
