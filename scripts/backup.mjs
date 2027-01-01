@@ -118,7 +118,7 @@ if (command === "restore") {
   const updates = [];
   for (const file of files) {
     const data = readFileSync(fileFor(dir, file.pathname));
-    const extension = /\\.[a-z0-9]{1,8}$/i.exec(file.pathname)?.[0] ?? "";
+    const extension = /\.[a-z0-9]{1,8}$/i.exec(file.pathname)?.[0] ?? "";
     let destination;
     if (file.pathname.startsWith("koofr/")) destination = `koofr/${crypto.randomUUID()}${extension}`;
     else if (file.pathname.startsWith("articles/")) destination = `articles/${file.pathname.split("/")[1]}/${crypto.randomUUID()}.txt`;
