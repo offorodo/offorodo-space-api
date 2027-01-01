@@ -29,6 +29,7 @@ writeFileSync(configPath, JSON.stringify({
 
 const sqlFile = join(dir, existsSync(join(dir, "restore-d1.sql")) ? "restore-d1.sql" : "d1.sql");
 run(["d1", "execute", databaseName, "--remote", "--file", sqlFile, "--config", configPath]);
-const result = { database_name: databaseName, database_id: databaseId, created_at: new Date().toISOString(), production_overwritten: false };
+const restoredObjects = existsSync(join(dir, "restore-map.json")) ? JSON.parse((await import("node:fs")).readFileSync(join(dir, "restore-map.json"), "utf8")).length : 0;
+const result = { database_name: databaseName, database_id: databaseId, created_at: new Date().toISOString(), restored_objects: restoredObjects, production_overwritten: false };
 writeFileSync(join(dir, "restore-result.json"), JSON.stringify(result, null, 2), { mode: 0o600 });
 console.log(JSON.stringify(result));
