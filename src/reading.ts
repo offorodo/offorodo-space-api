@@ -138,12 +138,14 @@ async function saveToReading(env: Env, userId: string, body: Body, guest: boolea
       .bind(id, userId, str(body.title, 200) ?? url.slice(0, 200), url, now(), now()).run();
   }
   let article = Boolean(await first("SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL", id));
+  let browserContentSaved = false;
   // A browser clip already contains the content visible in the user's authenticated tab.
   // Store it directly instead of making a second, unauthenticated server-side page request.
   if (typeof body.content === "string" && body.content.trim()) {
     const stored = await saveContent(env, userId, { id, url }, body);
     if (!stored.ok) return stored;
     article = true;
+    browserContentSaved = true;
     // Use the first safe Markdown image as the library card's cover, as server extraction does.
     const image = body.content.match(/!\\[[^\\]]*\\]\\((https?:\\/\\/[^)\\s]+)\\)/)?.[1];
     if (image) await env.DB.prepare("UPDATE articles SET cover_url=? WHERE bookmark_id=?").bind(image, id).run();
@@ -161,7 +163,7 @@ async function saveToReading(env: Env, userId: string, body: Body, guest: boolea
     await env.DB.prepare("INSERT INTO highlights (id,user_id,bookmark_id,quote,start_offset,end_offset,color,content_sha256,created_at,updated_at,prefix,suffix) VALUES (?,?,?,?,0,?,'yellow',?,?,?,?,?)")
       .bind(highlight, userId, id, quote, quote.length, stored?.content_sha256 ?? null, now(), now(), prefix, typeof body.suffix === "string" ? body.suffix.slice(0, 60) : "").run();
   }
-  return reply({ id, created: !found, highlight_id: highlight, article }, found ? 200 : 201);
+  return reply({ id, created: !found, highlight_id: highlight, article, browser_content_saved: browserContentSaved }, found ? 200 : 201);
 }
 
 async function route(request: Request, env: Env, userId: string, parts: string[], guest: boolean): Promise<Response> {
