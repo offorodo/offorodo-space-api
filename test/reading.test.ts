@@ -340,6 +340,7 @@ describe("Reading is separate from Bookmarks", () => {
     expect(stored.data).toMatchObject({ format: "markdown", content: body.content });
     expect((await call("GET", "reading/library")).data[0]).toMatchObject({
       title: "Premium story", author: "A. Writer", excerpt: "A short summary", word_count: 420,
+      cover_url: "https://example.test/chart.png",
     });
   });
   it("keeps the entry and highlight when the page cannot be fetched", async () => {
