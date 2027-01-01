@@ -2,6 +2,7 @@
 import { seal, unseal, withCredentials } from "./credentials";
 import { bodyJson, currentSession, error, id, json, requireMutation, type Env } from "./index";
 import { audit, redact } from "./security";
+import { freeUsage } from "./freeUsage";
 import { ADAPTERS, caller, sync } from "./providers";
 import type { Adapter, Resource } from "./providers/types";
 
@@ -173,7 +174,7 @@ export async function syncStalest(env: Env): Promise<string | null> {
 }
 
 export async function accountRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
-  const match = url.pathname.slice(BASE.length).match(/^(?:\/([A-Za-z0-9_]+)(\/inventory|\/metrics)?)?$/);
+  const match = url.pathname.slice(BASE.length).match(/^(?:\/([A-Za-z0-9_]+)(\/inventory|\/metrics|\/usage)?)?$/);
   if (!match) return null;
   const [, accountId, sub] = match;
   const method = request.method;
@@ -196,6 +197,13 @@ export async function accountRoutes(request: Request, env: Env, url: URL): Promi
     return data ? json({ data }) : error("not_found", "Account not found.", 404);
   }
   if (method === "GET" && sub === "/metrics") return metrics(env, userId, accountId, url.searchParams.get("resource") ?? "");
+  if (method === "GET" && sub === "/usage") {
+    const found = await account(env, userId, accountId);
+    if (!found?.values) return error("not_found", "Account not found or its key can't be read.", 404);
+    const saved = await load(env, userId, accountId, found.version);
+    const items = await freeUsage(found.provider, found.values, saved?.data.resources ?? []);
+    return json({ data: items.map((i) => ({ ...i, note: i.note && redact(i.note, found.values!) })) });
+  }
   if (sub) return null;
 
   if (method === "DELETE" && accountId) {
