@@ -19,7 +19,7 @@ const sha = (data) => createHash("sha256").update(data).digest("hex");
 const fileFor = (root, pathname) => join(root, "blobs", sha(pathname));
 const koofrRoot = "https://app.koofr.net/dav/Koofr";
 const koofrAuth = () => { const user = process.env.KOOFR_USER, password = process.env.KOOFR_APP_PASSWORD; if (!user || !password) die("Set KOOFR_USER and KOOFR_APP_PASSWORD to back up Koofr Library files."); return "Basic " + Buffer.from(user + ":" + password).toString("base64"); };
-async function koofrFile(method, pathname, body) { const response = await broker("koofr?path=" + encodeURIComponent(pathname), { method, body: method === "PUT" ? body : undefined, headers: body ? { "content-type": "application/octet-stream" } : {} }); return response; }
+async function koofrFile(method, pathname, body) { const route = process.env.BACKUP_WORKFLOW === "restore" ? "restore/koofr" : "koofr"; const response = await broker(route + "?path=" + encodeURIComponent(pathname), { method, body: method === "PUT" ? body : undefined, headers: body ? { "content-type": "application/octet-stream" } : {} }); return response; }
 
 function open(sql) {
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
