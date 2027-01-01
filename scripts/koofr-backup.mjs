@@ -18,7 +18,7 @@ async function dav(method, path, body) {
 async function names(tier) {
   const response = await dav("PROPFIND", tier);
   const xml = await response.text();
-  return [...new Set((xml.match(/offorodo-[\\w-]+\\.tar\\.gz(?!\\.sha256)/g) ?? []))].sort();
+  return [...new Set((xml.match(/offorodo-[\w-]+\.tar\.gz(?!\.sha256)/g) ?? []))].sort();
 }
 const download = async (path) => Buffer.from(await (await dav("GET", path)).arrayBuffer());
 
