@@ -9,12 +9,11 @@ Worker secrets (Cloudflare):
 - `KOOFR_APP_PASSWORD`: Koofr WebDAV app password.
 - `GITHUB_ACTIONS_TOKEN`: fine-grained token scoped to this repository with Actions read/write permission. The Worker uses it only to list workflow runs and dispatch backup/restore workflows.
 
-GitHub Actions repository secrets:
-- `KOOFR_USER` and `KOOFR_APP_PASSWORD`: the backup app password.
-- `BLOB_READ_WRITE_TOKEN`: private Vercel Blob token.
-- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`: Cloudflare account and API token with D1 edit permission (backup export and creation of a separate recovery database).
+GitHub Actions needs no infrastructure secrets. The backup and restore workflows on `main` identify themselves with GitHub OIDC, and the Worker performs the Cloudflare, Blob and Koofr operations with its own secrets: `KOOFR_USER`, `KOOFR_APP_PASSWORD`, `CF_ACCOUNT_ID`, `CF_API_TOKEN` (D1 edit permission) and `BLOB_READ_WRITE_TOKEN`.
 
-Set Worker values with `npx wrangler secret put <NAME>`. Add the Actions values under repository Settings → Secrets and variables → Actions. Deploy the Worker and frontend only after reviewing and merging their respective changes.
+Set Worker values with `npx wrangler secret put <NAME>`. Deploy the Worker only after reviewing and merging the change.
+
+The restore workflow runs the scripts from `main`; it treats the archive as data and never executes code from it. Files pass through the Worker, so a single archive or object larger than the Cloudflare request body limit (100 MB on the free plan) cannot be uploaded.
 
 ## Existing Library storage
 
@@ -49,8 +48,4 @@ The restore adds new objects to Blob and Koofr; it does not overwrite existing f
 
 After reviewing the recovery result, an administrator can decide whether to change the D1 database ID in `wrangler.jsonc`, restore any required authentication setup (owner password, PIN locks, guest passes and provider credentials), and perform a separately authorized deployment. The old production database remains intact until that deliberate cutover.
 
-CLI recovery remains available:
-1. `node scripts/koofr-backup.mjs pull daily/<archive-name> backup.tar.gz`
-2. Extract the archive into a directory and run `node scripts/backup.mjs verify <directory>`.
-3. Run `node scripts/backup.mjs restore <directory> --confirm restore` to copy and verify file objects under new paths and generate `restore-d1.sql`.
-4. Run `node scripts/restore-d1.mjs <directory>` to create and populate a new D1 database from `restore-d1.sql` (requires the Cloudflare token).
+The scripts reach storage only through the broker, which accepts only the two workflows above. Each archive also contains the scripts for reference, but they cannot run outside GitHub Actions. If the Worker or GitHub is unavailable, download the archive from Koofr, check it against its `.sha256` file, extract it, run `node backup.mjs verify .`, and load `d1.sql` into a new D1 database with `npx wrangler d1 execute <new-database> --remote --file d1.sql`. Files are in `blobs/`, named by the SHA-256 of their original path, which `manifest.json` lists.
