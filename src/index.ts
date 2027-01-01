@@ -6,6 +6,7 @@ import { forgot, type Context } from "./recovery";
 import { hit } from "./security";
 import { libraryRoutes } from "./library";
 import { backupRoutes } from "./backups";
+import { backupBrokerRoutes } from "./backup-broker";
 import { readerRoutes } from "./reader";
 import { readingRoutes } from "./reading";
 import { purgeBlobs } from "./blob";
@@ -247,6 +248,8 @@ const app = {
       headers.set("x-api-version", "1");
       return new Response(reading.body, { status: reading.status, headers });
     }
+    const broker = await backupBrokerRoutes(request, env, url);
+    if (broker) return broker;
     const backups = await backupRoutes(request, env, url);
     if (backups) return backups;
     const library = await libraryRoutes(request, env, url);
