@@ -93,7 +93,7 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
       const data = await response.json() as { success?: boolean; result?: Record<string, unknown> };
       return response.ok && data.success ? json(data.result) : fail();
     }
-    if (["koofr", "restore/koofr"].includes(path) && ["GET", "PUT", "DELETE", "PROPFIND"].includes(request.method)) {
+    if (["koofr", "restore/koofr"].includes(path) && ["GET", "PUT", "DELETE", "PROPFIND", "MKCOL"].includes(request.method)) {
       if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return fail(503);
       const pathname = safePath(url.searchParams.get("path"));
       if (!pathname || !(/^(koofr\/[0-9a-f-]{36}(\.[a-z0-9]{1,8})?|Offorodo\/backups\/(daily|weekly|monthly)(\/offorodo-[\w-]+\.tar\.gz(\.sha256)?)?)$/i.test(pathname))) return fail(400);
