@@ -6,9 +6,9 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 const script = join(process.cwd(), "scripts", "backup.mjs");
-const hash = (value) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
-function runVerify(manifest) {
+function runVerify(manifest: Record<string, unknown>) {
   const dir = mkdtempSync(join(tmpdir(), "offorodo-backup-test-"));
   try {
     const sql = "CREATE TABLE sample (id TEXT PRIMARY KEY);\n";
