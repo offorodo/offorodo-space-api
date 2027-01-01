@@ -319,6 +319,35 @@ describe("Reading is separate from Bookmarks", () => {
     expect((await call("GET", "bookmarks")).data).toHaveLength(1);
     expect((await call("GET", "reading/library")).data).toHaveLength(1);
   });
+  it("uses Instaparser for URL-only Reading saves and stores its Markdown output", async () => {
+    env.INSTAPARSER_API_KEY = "instaparser-test-key";
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+      url: "https://example.test/clean-story",
+      title: "Clean story",
+      site_name: "Example Journal",
+      author: "A. Writer",
+      description: "A concise excerpt",
+      words: 260,
+      thumbnail: "https://cdn.example.test/cover.jpg",
+      images: ["https://cdn.example.test/cover.jpg", "https://cdn.example.test/chart.png"],
+      markdown: "# Clean story\n\n" + "A clean paragraph about useful reporting. ".repeat(30) + "\n\n![Chart](https://cdn.example.test/chart.png)",
+    }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const saved = await call("POST", "reading/save", { url: "https://example.test/clean-story" });
+    expect(saved.status).toBe(201);
+    expect(saved.data).toMatchObject({ article: true, created: true });
+    expect(request).toHaveBeenCalledTimes(1);
+    const [endpoint, init] = request.mock.calls[0]!;
+    expect(endpoint).toBe("https://www.instaparser.com/api/1/article");
+    expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer instaparser-test-key" });
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ url: "https://example.test/clean-story", output: "markdown", use_cache: true });
+    const article = await call("GET", \`reading/bookmarks/\${saved.data.id}/content\`);
+    expect(article.data).toMatchObject({ format: "markdown" });
+    expect(article.data.content).toContain("# Clean story");
+    expect((await call("GET", "reading/library")).data[0]).toMatchObject({
+      title: "Clean story", author: "A. Writer", excerpt: "A concise excerpt",
+      word_count: 260, cover_url: "https://cdn.example.test/cover.jpg",
+    });
+  });
   it("keeps the entry and highlight when the page cannot be fetched", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 403 }));
     const saved = await call("POST", "reading/save", { url: "https://example.test/x", quote: "words" });
