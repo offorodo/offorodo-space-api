@@ -110,7 +110,7 @@ export async function extractArticleFromHtml(rawHtml: string, source: string) {
   if (!sourceContent) fail("no_content", "Defuddle did not find readable article content.");
   const wrapped = parseHTML(`<!doctype html><html><body>${sourceContent}</body></html>`);
   const content = clean(wrapped.document.body, url);
-  const plain = content.replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, " ").replace(/\\s+/g, " ").trim();
+  const plain = content.replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, " ").replace(/\s+/g, " ").trim();
   const wordCount = Number.isInteger(parsed.wordCount) ? parsed.wordCount : plain.split(" ").filter(Boolean).length;
   if (!content || wordCount < 30) fail("no_content", "Defuddle did not find enough readable article content. The page may be a sign-in or paywall screen.");
   return {
@@ -121,6 +121,6 @@ export async function extractArticleFromHtml(rawHtml: string, source: string) {
     excerpt: typeof parsed.description === "string" ? parsed.description : "",
     language: typeof parsed.language === "string" ? parsed.language : "",
     word_count: wordCount,
-    cover_url: typeof parsed.image === "string" && /^https:\\/\\//i.test(parsed.image) ? parsed.image : null,
+    cover_url: typeof parsed.image === "string" && /^https:\/\/i.test(parsed.image) ? parsed.image : null,
   };
 }
