@@ -1,4 +1,4 @@
-import { currentSession, requireMutation, json, type Env } from "./index";
+import { bodyJson, currentSession, requireMutation, json, type Env } from "./index";
 
 const reply = (data: unknown, status = 200) => json({ data }, status);
 const fail = (status: number) => json({ error: { code: "backup_error", message: "Backup request failed." } }, status);
@@ -47,7 +47,7 @@ async function koofrArchives(env: Env) {
 }
 
 export async function backupRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
-  if (url.pathname !== "/api/v1/backups" && url.pathname !== "/api/v1/backups/run") return null;
+  if (!["/api/v1/backups", "/api/v1/backups/run", "/api/v1/backups/restore"].includes(url.pathname)) return null;
   const session = await currentSession(request, env);
   if (!session) return fail(401);
   if (session.guest || session.role !== "owner") return fail(403);
@@ -62,7 +62,7 @@ export async function backupRoutes(request: Request, env: Env, url: URL): Promis
         created_at: run.created_at, updated_at: run.updated_at,
         html_url: run.html_url, event: run.event,
       }));
-      return reply({ runs, archives });
+      const restores = (restoreData.workflow_runs ?? []).map((run) => ({\n        id: run.id, status: run.status, conclusion: run.conclusion,\n        created_at: run.created_at, updated_at: run.updated_at,\n        html_url: run.html_url, event: run.event,\n      }));\n      return reply({ runs, restores, archives });
     } catch { return fail(503); }
   }
   if (request.method === "POST" && url.pathname === "/api/v1/backups/run") {
