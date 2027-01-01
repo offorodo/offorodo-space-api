@@ -151,11 +151,11 @@ async function fetchArticle(env: Env, userId: string, bookmark: { id: string; ur
       error_code=?, error_message=?, updated_at=? WHERE bookmark_id=?`, code, message, now(), bookmark.id);
     try {
       // The same link saved twice reuses the stored copy on first open instead of fetching again.
-      const twin = await one<{ blob_pathname: string; title: string; author: string; site_name: string; excerpt: string; language: string; word_count: number }>(
-        `SELECT a.blob_pathname,a.title,a.author,a.site_name,a.excerpt,a.language,a.word_count FROM articles a JOIN bookmarks b ON b.id=a.bookmark_id
-         WHERE a.user_id=? AND b.url=? AND b.id<>? AND b.deleted_at IS NULL AND a.blob_pathname IS NOT NULL AND a.content_format='html'
+      const twin = await one<{ blob_pathname: string; title: string; author: string; site_name: string; excerpt: string; language: string; word_count: number; content_format: string }>(
+        `SELECT a.blob_pathname,a.title,a.author,a.site_name,a.excerpt,a.language,a.word_count,a.content_format FROM articles a JOIN bookmarks b ON b.id=a.bookmark_id
+         WHERE a.user_id=? AND b.url=? AND b.id<>? AND b.deleted_at IS NULL AND a.blob_pathname IS NOT NULL AND a.content_format IN ('html','markdown')
          AND NOT EXISTS (SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL) LIMIT 1`, userId, bookmark.url, bookmark.id, bookmark.id);
-      const found = twin ? { ...twin, format: "html", content: await readArticle(env, twin.blob_pathname) } : env.INSTAPARSER_API_KEY
+      const found = twin ? { ...twin, format: twin.content_format, content: await readArticle(env, twin.blob_pathname) } : env.INSTAPARSER_API_KEY
         ? await parseWithInstaparser(env.INSTAPARSER_API_KEY, bookmark.url)
         : await extractArticle(bookmark.url);
       const saved = await saveContent(env, userId, bookmark, found);
