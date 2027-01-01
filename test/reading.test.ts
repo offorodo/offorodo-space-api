@@ -319,6 +319,29 @@ describe("Reading is separate from Bookmarks", () => {
     expect((await call("GET", "bookmarks")).data).toHaveLength(1);
     expect((await call("GET", "reading/library")).data).toHaveLength(1);
   });
+  it("stores browser-extracted Markdown without fetching the publisher URL again", async () => {
+    const network = vi.spyOn(globalThis, "fetch");
+    const body = {
+      url: "https://example.test/premium?utm_source=extension",
+      title: "Premium story",
+      content: "# Premium story\\n\\nA complete article from the authenticated browser tab.\\n\\n![Chart](https://example.test/chart.png)",
+      format: "markdown",
+      author: "A. Writer",
+      site_name: "Example Journal",
+      excerpt: "A short summary",
+      language: "en",
+      word_count: 420,
+    };
+    const saved = await call("POST", "reading/save", body);
+    expect(saved.status).toBe(201);
+    expect(saved.data).toMatchObject({ created: true, article: true });
+    expect(network).not.toHaveBeenCalled();
+    const stored = await call("GET", `reading/bookmarks/${saved.data.id}/content`);
+    expect(stored.data).toMatchObject({ format: "markdown", content: body.content });
+    expect((await call("GET", "reading/library")).data[0]).toMatchObject({
+      title: "Premium story", author: "A. Writer", excerpt: "A short summary", word_count: 420,
+    });
+  });
   it("keeps the entry and highlight when the page cannot be fetched", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("", { status: 403 }));
     const saved = await call("POST", "reading/save", { url: "https://example.test/x", quote: "words" });
