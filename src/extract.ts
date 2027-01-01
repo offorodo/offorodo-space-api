@@ -121,6 +121,6 @@ export async function extractArticleFromHtml(rawHtml: string, source: string) {
     excerpt: typeof parsed.description === "string" ? parsed.description : "",
     language: typeof parsed.language === "string" ? parsed.language : "",
     word_count: wordCount,
-    cover_url: typeof parsed.image === "string" && /^https:\/\/i.test(parsed.image) ? parsed.image : null,
+    cover_url: typeof parsed.image === "string" && /^https:\/\//i.test(parsed.image) ? parsed.image : null,
   };
 }
