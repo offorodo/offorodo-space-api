@@ -48,10 +48,10 @@ jobs:
           mkdir restore
           tar -xzf selected-backup.tar.gz -C restore
           node scripts/backup.mjs verify restore
+      - name: Restore Blob and Koofr files under new unique paths
+        run: node scripts/backup.mjs restore restore --confirm restore
       - name: Create a separate D1 database and restore its snapshot
         run: node scripts/restore-d1.mjs restore
-      - name: Restore Blob and Koofr Library originals
-        run: node scripts/backup.mjs restore restore --confirm overwrite
       - name: Publish recovery details
         run: |
           echo "## Recovery prepared" >> "$GITHUB_STEP_SUMMARY"
