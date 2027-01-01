@@ -47,7 +47,7 @@ Replies are `{ "data": ... }` or `{ "error": { "code", "message" } }`.
 | `bookmarks/:id/annotations` | GET, POST | `body`, `highlight_id` |
 | `annotations/:id` | PATCH, DELETE | `body` |
 | `folders`, `folders/:id` | GET, POST / PATCH, DELETE | `name`, `sort_order` |
-| `save` | POST | `url`, `title`, `quote`, `prefix`, `suffix` |
+| `save` | POST | `url`, `title`, `quote`, `prefix`, `suffix`; optional browser clip: `content`, `format`, `author`, `site_name`, `excerpt`, `language`, `word_count` |
 | `tags` | GET | |
 | `usage` | GET | |
 
@@ -59,6 +59,8 @@ Replies are `{ "data": ... }` or `{ "error": { "code", "message" } }`.
   queue the Blob files in `blob_deletions`; the cron deletes them and retries failures.
 - Tags: `bookmarks.tags_json` is authoritative; `tags` and `bookmark_tags` are trigger-maintained.
 - A highlight keeps the `content_sha256` it was made on, so moved offsets can be detected.
+- `POST /reading/save` accepts optional browser-extracted article content. When supplied, the Worker stores it directly and does not fetch the publisher URL; without it, the existing server extractor remains the fallback.
+- Browser-clipped content uses the same private Blob storage, size limit, URL de-duplication, and highlight-preserving Reading entry as other saves.
 
 ## Statistics
 
