@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Restore a verified D1 export into a NEW database. Never targets the production database.
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = process.argv[2];
@@ -27,7 +27,8 @@ writeFileSync(configPath, JSON.stringify({
   d1_databases: [{ binding: "DB", database_name: databaseName, database_id: databaseId, migrations_dir: "migrations" }],
 }, null, 2), { mode: 0o600 });
 
-run(["d1", "execute", databaseName, "--remote", "--file", join(dir, "d1.sql"), "--config", configPath]);
+const sqlFile = join(dir, existsSync(join(dir, "restore-d1.sql")) ? "restore-d1.sql" : "d1.sql");
+run(["d1", "execute", databaseName, "--remote", "--file", sqlFile, "--config", configPath]);
 const result = { database_name: databaseName, database_id: databaseId, created_at: new Date().toISOString(), production_overwritten: false };
 writeFileSync(join(dir, "restore-result.json"), JSON.stringify(result, null, 2), { mode: 0o600 });
 console.log(JSON.stringify(result));
