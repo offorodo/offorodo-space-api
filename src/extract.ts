@@ -103,8 +103,13 @@ export async function extractArticleFromHtml(rawHtml: string, source: string) {
   if (typeof rawHtml !== "string" || !rawHtml.trim()) fail("no_content", "The browser did not provide page content.");
   if (new TextEncoder().encode(rawHtml).length > 5_000_000) fail("content_too_large", "The page is too large to clip.");
   const { document } = parseHTML(rawHtml);
+  const doc = document as any;
+  if (!doc.styleSheets) doc.styleSheets = [];
+  if (doc.defaultView && !doc.defaultView.getComputedStyle) doc.defaultView.getComputedStyle = () => ({ display: "" });
+  // linkedom allows URL assignment; Defuddle uses it to resolve relative links and images.
+  doc.URL = url.href;
   let parsed: any;
-  try { parsed = new DefuddleClass(document as any, { url: url.href, useAsync: false }).parse(); }
+  try { parsed = new DefuddleClass(doc, { url: url.href, useAsync: false }).parse(); }
   catch { return fail("extraction_failed", "Defuddle could not extract this page."); }
   const sourceContent = typeof parsed?.content === "string" ? parsed.content.trim() : "";
   if (!sourceContent) fail("no_content", "Defuddle did not find readable article content.");
