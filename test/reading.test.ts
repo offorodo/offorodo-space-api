@@ -330,7 +330,7 @@ describe("Reading is separate from Bookmarks", () => {
     expect(saved.status).toBe(201);
     expect(saved.data).toMatchObject({ article: true, created: true });
     expect(request).toHaveBeenCalledTimes(1);
-    expect(request.mock.calls[0]![0]).toBe("https://example.test/clean-story");
+    expect(String(request.mock.calls[0]![0])).toBe("https://example.test/clean-story");
     const article = await call("GET", `reading/bookmarks/${saved.data.id}/content`);
     expect(article.data).toMatchObject({ format: "html" });
     expect(article.data.content).toContain("<h1>Clean story</h1>");
