@@ -61,7 +61,7 @@ if (command === "create") {
   if (flag("--sql")) copyFileSync(flag("--sql"), sqlFile);
   else {
     let state = await brokerJson("d1/export", {});
-    for (let attempt = 0; state.status !== "complete" && attempt < 120; attempt++) {
+    for (let attempt = 0; state.status !== "complete" && attempt < 1200; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 1500));
       state = await brokerJson("d1/export", state.bookmark ? { bookmark: state.bookmark } : {});
     }
