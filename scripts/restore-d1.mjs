@@ -7,7 +7,7 @@ import { join } from "node:path";
 const dir = process.argv[2];
 if (!dir) throw new Error("usage: restore-d1.mjs <verified-backup-directory>");
 const suffix = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-const databaseName = "offorodo-space-restore-" + suffix;
+const databaseName = "offorodo-restore-" + suffix;
 const run = (args) => {
   const result = spawnSync("npx", ["wrangler", ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   const output = (result.stdout ?? "") + "\n" + (result.stderr ?? "");
