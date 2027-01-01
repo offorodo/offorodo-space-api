@@ -40,6 +40,30 @@ export async function freeUsage(provider: string, values: Values, resources: Res
       out[0].used = total;
       out[0].note = `${services.length} services, from the history Render returns`;
     });
+    // Render has no usage total, so hours and build minutes are worked out from its records.
+    const free = async () => (await get(`${api}/services?limit=20`)).map((r: any) => r.service)
+      .filter((x: any) => x.type === "web_service" && x.serviceDetails?.plan === "free").slice(0, 8);
+    await fill([out[1]], async () => {
+      let hours = 0;
+      for (const x of await free()) {
+        const series: any[] = await get(`${api}/metrics/instance-count?resource=${x.id}&startTime=${month.toISOString()}&endTime=${now.toISOString()}&resolutionSeconds=3600`);
+        for (const row of series) for (const v of row.values) hours += v.value;
+      }
+      out[1].used = hours;
+      out[1].note = "Estimate from hourly instance counts";
+    });
+    await fill([out[2]], async () => {
+      let ms = 0;
+      const all: any[] = (await get(`${api}/services?limit=20`)).map((r: any) => r.service).slice(0, 8);
+      for (const x of all) {
+        for (const { deploy: d } of await get(`${api}/services/${x.id}/deploys?limit=100&createdAfter=${month.toISOString()}`)) {
+          const from = d.startedAt ?? d.createdAt;
+          if (d.finishedAt) ms += Date.parse(d.finishedAt) - Date.parse(from);
+        }
+      }
+      out[2].used = ms / 60_000;
+      out[2].note = "Estimate from deploy times";
+    });
     await fill([], async () => {
       for (const { postgres: p } of await get(`${api}/postgres?limit=20`)) {
         if (p.plan !== "free") continue;
