@@ -26,7 +26,7 @@ type Body = Record<string, unknown>;
 type ExtractedArticle = Body & { content: string; format: string; title?: string | null; author?: string | null; site_name?: string | null; excerpt?: string | null; language?: string | null; word_count?: number | null; cover_url?: string | null };
 /** JSON escaping can grow a body well past its content, hence the wider raw cap. */
 async function readBody(request: Request): Promise<Body | Response> {
-  const cap = MAX_CONTENT_BYTES * 3;
+  const cap = MAX_CONTENT_BYTES * 4;
   const tooLarge = () => error("content_too_large", "The request is too large.", 413);
   if (Number(request.headers.get("Content-Length") ?? 0) > cap) return tooLarge();
   const raw = await request.text();
