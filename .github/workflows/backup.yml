@@ -16,16 +16,36 @@ jobs:
     env:
       BACKUP_BROKER_URL: https://offorodo-space-api.jayswalnikhil97.workers.dev
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22.19.0
       - run: npm ci
       - name: Create and verify
-        # This repository's logs are public, so file paths are never printed.
+        # Logs are public: redact URLs and storage paths before displaying diagnostics.
+        shell: bash
         run: |
-          node scripts/backup.mjs create backup > /dev/null 2>&1 || { echo "::error::Backup could not be created"; exit 1; }
-          node scripts/backup.mjs verify backup > /dev/null 2>&1 || { echo "::error::Backup is incomplete or damaged"; exit 1; }
+          redact_log() {
+            sed -E \
+              -e 's#https?://[^[:space:]]+#<redacted-url>#g' \
+              -e 's#(koofr|articles|library|restored)/[^[:space:]]+#<redacted-storage-path>#g' \
+              -e 's/[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/<redacted-jwt>/g'
+          }
+
+          if ! node scripts/backup.mjs create backup > backup-create.log 2>&1; then
+            echo "::error::Backup creation failed. Sanitized diagnostic output:"
+            redact_log < backup-create.log | tail -n 30
+            exit 1
+          fi
+          redact_log < backup-create.log
+
+          if ! node scripts/backup.mjs verify backup > backup-verify.log 2>&1; then
+            echo "::error::Backup verification failed. Sanitized diagnostic output:"
+            redact_log < backup-verify.log | tail -n 30
+            exit 1
+          fi
+          redact_log < backup-verify.log
+
           cp -r migrations wrangler.jsonc package.json scripts/backup.mjs scripts/backup-broker.mjs scripts/koofr-backup.mjs scripts/restore-d1.mjs docs/koofr.md backup/
           tar -czf "offorodo-$(date -u +%Y-%m-%dT%H-%M-%SZ).tar.gz" -C backup .
       - name: Upload and verify archive in Koofr
