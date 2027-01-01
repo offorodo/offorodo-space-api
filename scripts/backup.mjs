@@ -82,8 +82,13 @@ if (command === "create") {
     let data = older && existsSync(older) ? readFileSync(older) : null;
     if (data && item.hash && sha(data) !== item.hash) data = null;
     if (!data) {
-      const { get } = await import("@vercel/blob");
-      if (item.pathname.startsWith("koofr/")) { const found = await koofrFile("GET", item.pathname); data = Buffer.from(await found.arrayBuffer()); } else { const found = await get(item.pathname, { access: "private", token: token(), useCache: false }).catch(() => null); data = found?.stream ? Buffer.from(await new Response(found.stream).arrayBuffer()) : null; }
+      if (item.pathname.startsWith("koofr/")) {
+        const found = await koofrFile("GET", item.pathname);
+        data = Buffer.from(await found.arrayBuffer());
+      } else {
+        try { data = await brokerBytes("blob?pathname=" + encodeURIComponent(item.pathname), "GET"); }
+        catch { data = null; }
+      }
     }
     if (!data) { missing.push(item.pathname); continue; }
     writeFileSync(target, data, { mode: 0o600 });
