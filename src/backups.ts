@@ -32,11 +32,11 @@ async function koofrArchives(env: Env) {
       });
       if (!response.ok) continue;
       const xml = await response.text();
-      for (const block of xml.match(/<(?:[a-z0-9]+:)?response\\b[\\s\\S]*?<\\/(?:[a-z0-9]+:)?response>/gi) ?? []) {
+      for (const block of xml.match(/<(?:[a-z0-9]+:)?response\b[\s\S]*?<\/(?:[a-z0-9]+:)?response>/gi) ?? []) {
         const href = block.match(/<(?:[a-z0-9]+:)?href[^>]*>([^<]+)</i)?.[1];
         if (!href) continue;
         const name = decodeURIComponent(href.split("/").filter(Boolean).pop() ?? "");
-        if (!/^offorodo-[\\w-]+\\.tar\\.gz$/.test(name)) continue;
+        if (!/^offorodo-[\w-]+\.tar\.gz$/.test(name)) continue;
         const size = Number(block.match(/<(?:[a-z0-9]+:)?getcontentlength[^>]*>([0-9]+)</i)?.[1] ?? 0);
         const modified = block.match(/<(?:[a-z0-9]+:)?getlastmodified[^>]*>([^<]+)</i)?.[1] ?? null;
         result.push({ tier, name, size, modified_at: modified, destination: "Offorodo/backups/" + tier + "/" + name });
@@ -56,7 +56,8 @@ export async function backupRoutes(request: Request, env: Env, url: URL): Promis
       const response = await github(env, "/repos/" + REPO + "/actions/workflows/backup.yml/runs?per_page=30");
       if (!response.ok) return fail(response.status === 401 || response.status === 403 ? 503 : 502);
       const data = await response.json() as { workflow_runs?: Array<Record<string, unknown>> };
-      const archives = await koofrArchives(env);\n      return reply({ runs: (data.workflow_runs ?? []).map((run) => ({
+      const archives = await koofrArchives(env);
+      return reply({ runs: (data.workflow_runs ?? []).map((run) => ({
         id: run.id, status: run.status, conclusion: run.conclusion,
         created_at: run.created_at, updated_at: run.updated_at,
         html_url: run.html_url, event: run.event,
