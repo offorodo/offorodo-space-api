@@ -330,7 +330,7 @@ describe("Reading is separate from Bookmarks", () => {
       words: 260,
       thumbnail: "https://cdn.example.test/cover.jpg",
       images: ["https://cdn.example.test/cover.jpg", "https://cdn.example.test/chart.png"],
-      html: "<h2>Clean story</h2><p>" + "A clean paragraph about useful reporting. ".repeat(30) + "</p><figure><img src=\\"https://cdn.example.test/chart.png\\" alt=\\"Chart\\"></figure>",
+      html: '<h2>Clean story</h2><p>' + "A clean paragraph about useful reporting. ".repeat(30) + '</p><figure><img src="https://cdn.example.test/chart.png" alt="Chart"></figure>',
     }), { status: 200, headers: { "Content-Type": "application/json" } }));
     const saved = await call("POST", "reading/save", { url: "https://example.test/clean-story" });
     expect(saved.status).toBe(201);
