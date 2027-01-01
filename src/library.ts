@@ -52,7 +52,8 @@ async function content(request: Request, env: Env, url: URL, id: string) {
   return new Response(found.body, { status: found.status, headers });
 }
 
-export async function libraryRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {\n  if (url.pathname === "/api/v1/library/storage" && request.method === "GET") return storageSummary(request, env);
+export async function libraryRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (url.pathname === "/api/v1/library/storage" && request.method === "GET") return storageSummary(request, env);
   if (url.pathname === "/api/v1/library/koofr" && request.method === "POST") return upload(request, env, url);
   const bytes = url.pathname.match(/^\/api\/v1\/library\/([\w-]+)\/content$/);
   if (bytes) return request.method === "GET" ? content(request, env, url, bytes[1]) : fail(405);
