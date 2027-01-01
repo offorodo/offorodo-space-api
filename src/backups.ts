@@ -57,11 +57,12 @@ export async function backupRoutes(request: Request, env: Env, url: URL): Promis
       if (!response.ok) return fail(response.status === 401 || response.status === 403 ? 503 : 502);
       const data = await response.json() as { workflow_runs?: Array<Record<string, unknown>> };
       const archives = await koofrArchives(env);
-      return reply({ runs: (data.workflow_runs ?? []).map((run) => ({
+      const runs = (data.workflow_runs ?? []).map((run) => ({
         id: run.id, status: run.status, conclusion: run.conclusion,
         created_at: run.created_at, updated_at: run.updated_at,
         html_url: run.html_url, event: run.event,
-      })), archives });
+      }));
+      return reply({ runs, archives });
     } catch { return fail(503); }
   }
   if (request.method === "POST" && url.pathname === "/api/v1/backups/run") {
