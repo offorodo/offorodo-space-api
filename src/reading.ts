@@ -138,7 +138,15 @@ async function saveToReading(env: Env, userId: string, body: Body, guest: boolea
       .bind(id, userId, str(body.title, 200) ?? url.slice(0, 200), url, now(), now()).run();
   }
   let article = Boolean(await first("SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL", id));
-  if (!article) article = (await fetchArticle(env, userId, { id, url })).ok;
+  // A browser clip already contains the content visible in the user's authenticated tab.
+  // Store it directly instead of making a second, unauthenticated server-side page request.
+  if (typeof body.content === "string" && body.content.trim()) {
+    const stored = await saveContent(env, userId, { id, url }, body);
+    if (!stored.ok) return stored;
+    article = true;
+  } else if (!article) {
+    article = (await fetchArticle(env, userId, { id, url })).ok;
+  }
 
   // The highlight is kept even if the article could not be fetched; the reader can retry.
   const quote = guest ? null : str(body.quote, 5000);
