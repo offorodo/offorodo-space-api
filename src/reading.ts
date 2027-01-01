@@ -2,7 +2,7 @@
 import { currentSession, requireMutation, id as newId, json, error, sha256, type Env } from "./index";
 import { readingHistory, readingStats } from "./stats";
 import { hit } from "./security";
-import { extractArticle, ExtractError, publicUrl } from "./extract";
+import { extractArticle, extractArticleFromHtml, ExtractError, publicUrl } from "./extract";
 import { deleteBlobs, newPathname, purgeBlobs, putArticle, readArticle, StorageError } from "./blob";
 
 export const MAX_CONTENT_BYTES = 2_000_000;
@@ -26,7 +26,7 @@ type Body = Record<string, unknown>;
 type ExtractedArticle = Body & { content: string; format: string; title?: string | null; author?: string | null; site_name?: string | null; excerpt?: string | null; language?: string | null; word_count?: number | null; cover_url?: string | null };
 /** JSON escaping can grow a body well past its content, hence the wider raw cap. */
 async function readBody(request: Request): Promise<Body | Response> {
-  const cap = MAX_CONTENT_BYTES * 2;
+  const cap = MAX_CONTENT_BYTES * 3;
   const tooLarge = () => error("content_too_large", "The request is too large.", 413);
   if (Number(request.headers.get("Content-Length") ?? 0) > cap) return tooLarge();
   const raw = await request.text();
@@ -92,51 +92,8 @@ async function saveContent(env: Env, userId: string, bookmark: { id: string; url
   return reply(await env.DB.prepare(`SELECT ${ARTICLE_COLS} FROM articles WHERE bookmark_id=?`).bind(bookmark.id).first());
 }
 
-/** Extracts with Instaparser when configured; local Readability remains a development/fallback path. */
-async function parseWithInstaparser(apiKey: string, source: string): Promise<ExtractedArticle> {
-  const url = publicUrl(source).href;
-  let response: Response;
-  try {
-    response = await fetch("https://www.instaparser.com/api/1/article", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ url, output: "html", use_cache: true }),
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch {
-    throw new ExtractError("parser_unavailable", "Instaparser could not be reached. Try again.");
-  }
-  if (response.status === 401) throw new ExtractError("parser_auth", "The Instaparser API key is invalid.");
-  if (response.status === 403) throw new ExtractError("parser_account", "The Instaparser account is unavailable. Check its billing status.");
-  if (response.status === 409) throw new ExtractError("parser_credits", "The Instaparser monthly free credits have been used.");
-  if (response.status === 429) throw new ExtractError("parser_rate_limited", "Instaparser is busy. Wait a moment and try again.");
-  if (!response.ok) throw new ExtractError("parser_failed", "Instaparser could not extract this article.");
-  let parsed: Record<string, unknown>;
-  try { parsed = await response.json() as Record<string, unknown>; }
-  catch { throw new ExtractError("parser_invalid_response", "Instaparser returned an unreadable response."); }
-  const content = typeof parsed.html === "string" ? parsed.html.trim()
-    : typeof parsed.content === "string" ? parsed.content.trim() : "";
-  const plain = content.replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, " ").replace(/\s+/g, " ").trim();
-  if (!content || plain.split(" ").filter(Boolean).length < 20)
-    throw new ExtractError("no_content", "Instaparser did not find a readable article.");
-  const images = Array.isArray(parsed.images) ? parsed.images.filter((v): v is string => typeof v === "string" && /^https:\/\//i.test(v)) : [];
-  const thumbnail = typeof parsed.thumbnail === "string" && /^https:\/\//i.test(parsed.thumbnail) ? parsed.thumbnail : null;
-  const wordCount = Number.isInteger(parsed.words) ? parsed.words as number
-    : Number.isInteger(parsed.word_count) ? parsed.word_count as number : plain.split(/\s+/).filter(Boolean).length;
-  return {
-    content, format: "html",
-    title: typeof parsed.title === "string" ? parsed.title : "",
-    author: typeof parsed.author === "string" ? parsed.author : "",
-    site_name: typeof parsed.site_name === "string" ? parsed.site_name : (typeof parsed.domain === "string" ? parsed.domain : ""),
-    excerpt: typeof parsed.description === "string" ? parsed.description : (typeof parsed.excerpt === "string" ? parsed.excerpt : ""),
-    language: typeof parsed.language === "string" ? parsed.language : "",
-    word_count: wordCount,
-    cover_url: thumbnail || images[0] || null,
-  };
-}
-
 /** Downloads and stores the article behind a Reading entry. A failure keeps any older copy. */
-async function fetchArticle(env: Env, userId: string, bookmark: { id: string; url: string }): Promise<Response> {
+async function fetchArticle(env: Env, userId: string, bookmark: { id: string; url: string }, suppliedHtml?: string): Promise<Response> {
   const one = <T = Record<string, unknown>>(sql: string, ...values: unknown[]) => env.DB.prepare(sql).bind(...values).first<T>();
   const run = async (sql: string, ...values: unknown[]) => (await env.DB.prepare(sql).bind(...values).run()).meta.changes;
     if (await hit(env, `extract:${userId}`, 60_000) > EXTRACTIONS_PER_MINUTE) return error("rate_limited", "Too many articles at once. Wait a minute and try again.", 429, { "retry-after": "60" });
@@ -154,8 +111,8 @@ async function fetchArticle(env: Env, userId: string, bookmark: { id: string; ur
         `SELECT a.blob_pathname,a.title,a.author,a.site_name,a.excerpt,a.language,a.word_count,a.content_format FROM articles a JOIN bookmarks b ON b.id=a.bookmark_id
          WHERE a.user_id=? AND b.url=? AND b.id<>? AND b.deleted_at IS NULL AND a.blob_pathname IS NOT NULL AND a.content_format IN ('html','markdown')
          AND NOT EXISTS (SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL) LIMIT 1`, userId, bookmark.url, bookmark.id, bookmark.id);
-      const found: ExtractedArticle = twin ? { ...twin, format: twin.content_format, content: await readArticle(env, twin.blob_pathname) } : env.INSTAPARSER_API_KEY
-        ? await parseWithInstaparser(env.INSTAPARSER_API_KEY, bookmark.url)
+      const found: ExtractedArticle = twin ? { ...twin, format: twin.content_format, content: await readArticle(env, twin.blob_pathname) }
+        : suppliedHtml ? await extractArticleFromHtml(suppliedHtml, bookmark.url)
         : await extractArticle(bookmark.url);
       const saved = await saveContent(env, userId, bookmark, found);
       if (!saved.ok) await failed("not_stored", "The article could not be stored.");
@@ -187,7 +144,10 @@ async function saveToReading(env: Env, userId: string, body: Body, guest: boolea
       .bind(id, userId, str(body.title, 200) ?? url.slice(0, 200), url, now(), now()).run();
   }
   let article = Boolean(await first("SELECT 1 FROM articles WHERE bookmark_id=? AND blob_pathname IS NOT NULL", id));
-  if (!article) article = (await fetchArticle(env, userId, { id, url })).ok;
+  if (!article) {
+    if (typeof body.html === "string" && new TextEncoder().encode(body.html).length > 5_000_000) return error("content_too_large", "The captured page is too large.", 413);
+    article = (await fetchArticle(env, userId, { id, url }, typeof body.html === "string" ? body.html : undefined)).ok;
+  }
 
   // The highlight is kept even if the article could not be fetched; the reader can retry.
   const quote = guest ? null : str(body.quote, 5000);
