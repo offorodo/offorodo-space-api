@@ -114,7 +114,17 @@ if (command === "restore") {
   const { files } = verify();
   const { put } = await import("@vercel/blob");
   for (const file of files) {
-    if (file.pathname.startsWith("koofr/")) await koofrFile("PUT", file.pathname, readFileSync(fileFor(dir, file.pathname))); else await put(file.pathname, readFileSync(fileFor(dir, file.pathname)), { access: "private", token: token(), addRandomSuffix: false, allowOverwrite: true, contentType: file.type });
+    const data = readFileSync(fileFor(dir, file.pathname));
+    if (file.pathname.startsWith("koofr/")) {
+      await koofrFile("PUT", file.pathname, data);
+      const check = await koofrFile("GET", file.pathname);
+      if (sha(Buffer.from(await check.arrayBuffer())) !== file.sha256) die("Koofr restore verification failed.");
+    } else {
+      await put(file.pathname, data, { access: "private", token: token(), addRandomSuffix: false, allowOverwrite: true, contentType: file.type });
+      const check = await get(file.pathname, { access: "private", token: token(), useCache: false });
+      const restored = check.stream ? Buffer.from(await new Response(check.stream).arrayBuffer()) : null;
+      if (!restored || sha(restored) !== file.sha256) die("Blob restore verification failed.");
+    }
   }
-  console.log(`Restored ${files.length} files.`);
+  console.log(`Restored and verified ${files.length} files.`);
 }
