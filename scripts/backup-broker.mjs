@@ -21,7 +21,7 @@ async function oidcToken() {
 export async function broker(path, init = {}) {
   if (!BASE) throw new Error("BACKUP_BROKER_URL is not configured.");
   const token = await oidcToken();
-  const url = new URL("/api/internal/backup/" + path.replace(/^\\//, ""), BASE);
+  const url = new URL("/api/internal/backup/" + path, BASE);
   const headers = new Headers(init.headers || {});
   headers.set("authorization", "Bearer " + token);
   const response = await fetch(url, { ...init, headers });
