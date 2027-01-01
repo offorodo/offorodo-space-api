@@ -9,7 +9,7 @@ const KEEP = { daily: 7, weekly: 4, monthly: 6 };
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 async function dav(method, path, body) {
   const route = process.env.BACKUP_WORKFLOW === "restore" ? "restore/koofr" : "koofr";
-  const remotePath = path.startsWith("Offorodo/") ? path : "Offorodo/backups/" + path;
+  const remotePath = path === "Offorodo" || path.startsWith("Offorodo/") ? path : "Offorodo/backups/" + path;
   const response = await broker(route + "?path=" + encodeURIComponent(remotePath), {
     method, body: method === "PUT" ? body : undefined,
     headers: method === "PROPFIND" ? { depth: "1" } : method === "PUT" ? { "content-type": "application/octet-stream" } : {},
