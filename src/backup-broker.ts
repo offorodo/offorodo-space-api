@@ -96,7 +96,7 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
     if (["koofr", "restore/koofr"].includes(path) && ["GET", "PUT", "DELETE", "PROPFIND", "MKCOL"].includes(request.method)) {
       if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return fail(503);
       const pathname = safePath(url.searchParams.get("path"));
-      if (!pathname || !(/^(koofr\/[0-9a-f-]{36}(\.[a-z0-9]{1,8})?|Offorodo\/backups\/(daily|weekly|monthly)(\/offorodo-[\w-]+\.tar\.gz(\.sha256)?)?)$/i.test(pathname))) return fail(400);
+      if (!pathname || !(/^(koofr\/[0-9a-f-]{36}(\.[a-z0-9]{1,8})?|Offorodo(?:\/backups(?:\/(daily|weekly|monthly))?)(?:\/offorodo-[\w-]+\.tar\.gz(\.sha256)?)?)$/i.test(pathname))) return fail(400);
       const remote = pathname.startsWith("koofr/") ? `${KOofr}/Offorodo/library/${pathname.slice(6)}` : `${KOofr}/${pathname}`;
       const response = await fetch(remote, { method: request.method, headers: { authorization: "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD), ...(request.method === "PROPFIND" ? { depth: "1" } : {}), ...(request.method === "PUT" ? { "content-type": "application/octet-stream" } : {}) }, body: request.method === "PUT" ? request.body : undefined });
       if (!response.ok) return fail(response.status === 404 ? 404 : 502);
