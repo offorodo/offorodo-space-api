@@ -49,6 +49,7 @@ const koofr = new Map<string, Buffer>();
 let restored = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
 const realFetch = globalThis.fetch;
 let server: Server, base = "", upload = Buffer.alloc(0), exportSql = "";
+let exportFailure: Response | null = null;
 
 function seed() {
   blobs.clear(); koofr.clear();
@@ -77,7 +78,7 @@ async function fakeFetch(input: any, init: RequestInit = {}): Promise<Response> 
   const ok = (result: unknown) => Response.json({ success: true, result });
   if (url.host === "token.actions.githubusercontent.com") return Response.json({ keys: [{ ...keys.publicKey.export({ format: "jwk" }), kid: "k1" }] });
   if (url.host === "api.cloudflare.com") {
-    if (url.pathname.endsWith("/export")) return ok({ status: "complete", result: { signed_url: base + "/signed" } });
+    if (url.pathname.endsWith("/export")) return exportFailure ?? ok({ status: "complete", result: { signed_url: base + "/signed" } });
     if (url.pathname.endsWith("/d1/database")) return ok({ uuid: RESTORE_DB, name: JSON.parse(String(init.body)).name });
     if (url.pathname.endsWith(RESTORE_DB)) return ok({ name: "offorodo-restore-20270101000000" });
     if (url.pathname.endsWith("/import")) {
@@ -104,7 +105,7 @@ const call = (path: string, workflow: string, init: RequestInit = {}, claims = {
   return backupBrokerRoutes(new Request(url, { ...init, headers: { authorization: "Bearer " + token(workflow, claims) } }), env, url) as Promise<Response>;
 };
 
-beforeEach(() => { seed(); restored.close(); restored = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false }); });
+beforeEach(() => { exportFailure = null; seed(); restored.close(); restored = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false }); });
 beforeAll(async () => {
   vi.stubGlobal("fetch", fakeFetch);
   server = createServer(async (req, res) => {
@@ -142,6 +143,25 @@ describe("backup broker authorization", () => {
     expect((await call("blob?pathname=" + q(ARTICLE), "backup", { method: "PUT", body: "x" })).status).toBe(403);
     koofr.set("Offorodo/library/" + KOOFR.slice(6), Buffer.from("epu"));
     expect((await call("restore/koofr?path=" + q(KOOFR), "restore", { method: "PUT", body: "x" })).status).toBe(409);
+  });
+});
+
+describe("backup broker upstream diagnostics", () => {
+  it("logs Cloudflare D1 export status and error codes without logging response messages", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    exportFailure = Response.json({ success: false, errors: [{ code: 10000, message: "sensitive upstream detail" }] }, { status: 403 });
+    try {
+      const response = await call("d1/export", "backup", { method: "POST", body: "{}" });
+      expect(response.status).toBe(502);
+      const output = log.mock.calls.flat().join(" ");
+      expect(output).toContain("d1_export");
+      expect(output).toContain("403");
+      expect(output).toContain("10000");
+      expect(output).not.toContain("sensitive upstream detail");
+    } finally {
+      exportFailure = null;
+      log.mockRestore();
+    }
   });
 });
 
