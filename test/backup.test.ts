@@ -11,7 +11,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 function runVerify(manifest: Record<string, unknown>) {
   const dir = mkdtempSync(join(tmpdir(), "offorodo-backup-test-"));
   try {
-    const sql = "CREATE TABLE sample (id TEXT PRIMARY KEY);\n";
+    const sql = "CREATE TABLE articles (blob_pathname TEXT, content_sha256 TEXT, content_bytes INTEGER);\\nCREATE TABLE library_files (pathname TEXT, size INTEGER, mime TEXT);\\n";
     mkdirSync(join(dir, "blobs"));
     writeFileSync(join(dir, "d1.sql"), sql);
     writeFileSync(join(dir, "manifest.json"), JSON.stringify({
