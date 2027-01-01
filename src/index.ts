@@ -33,7 +33,8 @@ export interface Env {
   /** Secrets. Koofr account email and an app password for WebDAV. */
   KOOFR_USER?: string;
   KOOFR_APP_PASSWORD?: string;
-  /** Fine-grained GitHub token with Actions:write and Actions:read on this repository. */\n  GITHUB_ACTIONS_TOKEN?: string;
+  /** Fine-grained GitHub token with Actions:write and Actions:read on this repository. */
+  GITHUB_ACTIONS_TOKEN?: string;
 }
 
 const API_VERSION = "v1";
