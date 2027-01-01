@@ -9,7 +9,8 @@ const KEEP = { daily: 7, weekly: 4, monthly: 6 };
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 async function dav(method, path, body) {
   const route = process.env.BACKUP_WORKFLOW === "restore" ? "restore/koofr" : "koofr";
-  const response = await broker(route + "?path=" + encodeURIComponent("Offorodo/backups/" + path), {
+  const remotePath = path.startsWith("Offorodo/") ? path : "Offorodo/backups/" + path;
+  const response = await broker(route + "?path=" + encodeURIComponent(remotePath), {
     method, body: method === "PUT" ? body : undefined,
     headers: method === "PROPFIND" ? { depth: "1" } : method === "PUT" ? { "content-type": "application/octet-stream" } : {},
   });
@@ -26,8 +27,8 @@ const [command, a, b] = process.argv.slice(2);
 if (command === "push") {
   const data = readFileSync(a), name = basename(a), now = new Date();
   const tiers = ["daily", ...(now.getUTCDay() === 0 ? ["weekly"] : []), ...(now.getUTCDate() === 1 ? ["monthly"] : [])];
+  for (const folder of ["Offorodo", "Offorodo/backups", ...tiers.map((tier) => "Offorodo/backups/" + tier)]) await dav("MKCOL", folder).catch(() => {});
   for (const tier of tiers) {
-    await dav("MKCOL", tier).catch(() => {});
     await dav("PUT", tier + "/" + name, data);
     await dav("PUT", tier + "/" + name + ".sha256", Buffer.from(sha(data)));
     if (sha(await download(tier + "/" + name)) !== sha(data)) throw new Error("Uploaded archive does not match");
