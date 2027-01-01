@@ -8,7 +8,8 @@ import { broker } from "./backup-broker.mjs";
 const KEEP = { daily: 7, weekly: 4, monthly: 6 };
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 async function dav(method, path, body) {
-  const response = await broker("koofr?path=" + encodeURIComponent("Offorodo/backups/" + path), {
+  const route = process.env.BACKUP_WORKFLOW === "restore" ? "restore/koofr" : "koofr";
+  const response = await broker(route + "?path=" + encodeURIComponent("Offorodo/backups/" + path), {
     method, body: method === "PUT" ? body : undefined,
     headers: method === "PROPFIND" ? { depth: "1" } : method === "PUT" ? { "content-type": "application/octet-stream" } : {},
   });
