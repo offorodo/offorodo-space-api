@@ -19,6 +19,33 @@ async function github(env: Env, path: string, init: RequestInit = {}) {
   });
 }
 
+
+async function koofrArchives(env: Env) {
+  if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return [];
+  const auth = "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD);
+  const result: Array<{ tier: string; name: string; size: number; modified_at: string | null; destination: string }> = [];
+  for (const tier of ["daily", "weekly", "monthly"]) {
+    try {
+      const response = await fetch("https://app.koofr.net/dav/Koofr/Offorodo/backups/" + tier, {
+        method: "PROPFIND", headers: { authorization: auth, depth: "1", "content-type": "application/xml" },
+        body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>',
+      });
+      if (!response.ok) continue;
+      const xml = await response.text();
+      for (const block of xml.match(/<(?:[a-z0-9]+:)?response\\b[\\s\\S]*?<\\/(?:[a-z0-9]+:)?response>/gi) ?? []) {
+        const href = block.match(/<(?:[a-z0-9]+:)?href[^>]*>([^<]+)</i)?.[1];
+        if (!href) continue;
+        const name = decodeURIComponent(href.split("/").filter(Boolean).pop() ?? "");
+        if (!/^offorodo-[\\w-]+\\.tar\\.gz$/.test(name)) continue;
+        const size = Number(block.match(/<(?:[a-z0-9]+:)?getcontentlength[^>]*>([0-9]+)</i)?.[1] ?? 0);
+        const modified = block.match(/<(?:[a-z0-9]+:)?getlastmodified[^>]*>([^<]+)</i)?.[1] ?? null;
+        result.push({ tier, name, size, modified_at: modified, destination: "Offorodo/backups/" + tier + "/" + name });
+      }
+    } catch { /* A missing tier is an empty history. */ }
+  }
+  return result.sort((a, b) => (b.modified_at ?? "").localeCompare(a.modified_at ?? ""));
+}
+
 export async function backupRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (url.pathname !== "/api/v1/backups" && url.pathname !== "/api/v1/backups/run") return null;
   const session = await currentSession(request, env);
@@ -29,7 +56,7 @@ export async function backupRoutes(request: Request, env: Env, url: URL): Promis
       const response = await github(env, "/repos/" + REPO + "/actions/workflows/backup.yml/runs?per_page=30");
       if (!response.ok) return fail(response.status === 401 || response.status === 403 ? 503 : 502);
       const data = await response.json() as { workflow_runs?: Array<Record<string, unknown>> };
-      return reply((data.workflow_runs ?? []).map((run) => ({
+      const archives = await koofrArchives(env);\n      return reply({ runs: (data.workflow_runs ?? []).map((run) => ({
         id: run.id, status: run.status, conclusion: run.conclusion,
         created_at: run.created_at, updated_at: run.updated_at,
         html_url: run.html_url, event: run.event,
