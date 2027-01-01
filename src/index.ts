@@ -29,6 +29,8 @@ export interface Env {
   /** Secret. Read-write token of the private Blob store that holds article bodies. */
   BLOB_READ_WRITE_TOKEN?: string;
   ARTICLE_STORAGE_LIMIT_BYTES?: string;
+  /** Instaparser Article API key. Keep this as a Worker secret, never expose it to clients. */
+  INSTAPARSER_API_KEY?: string;
 }
 
 const API_VERSION = "v1";

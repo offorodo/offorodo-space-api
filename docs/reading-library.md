@@ -95,3 +95,9 @@ Separate lists in one table (`bookmarks.kind`). The `bookmarks/:id` routes above
 
 Edit tags with `PATCH reading/bookmarks/:id` and delete with `DELETE reading/bookmarks/:id`.
 `PATCH /api/v1/bookmarks/:id` accepts bookmarks only.
+
+## Instaparser extraction
+
+Set the Worker secret `INSTAPARSER_API_KEY` to enable Instaparser for URL-only Reading saves. The Worker sends the article URL to `POST https://www.instaparser.com/api/1/article` with Markdown output, then stores the returned article in the existing private Blob store. The API key is never sent to the browser. Existing saved HTML and Markdown articles are reused across duplicate Reading links, and the local Readability extractor remains available when the secret is not configured. Instaparser errors are surfaced as normal Reading extraction failures; monthly credit exhaustion and rate limiting do not silently switch to a different parser.
+
+Configure locally in `.dev.vars` or in production with `npx wrangler secret put INSTAPARSER_API_KEY`. The free Instaparser tier currently documents 1,000 Article API credits per month; each successful article extraction uses one credit.
