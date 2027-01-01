@@ -116,7 +116,7 @@ async function parseWithInstaparser(apiKey: string, source: string): Promise<Ext
   catch { throw new ExtractError("parser_invalid_response", "Instaparser returned an unreadable response."); }
   const content = typeof parsed.html === "string" ? parsed.html.trim()
     : typeof parsed.content === "string" ? parsed.content.trim() : "";
-  const plain = content.replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, " ").replace(/\\s+/g, " ").trim();
+  const plain = content.replace(/<[^>]*>/g, " ").replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, " ").replace(/\s+/g, " ").trim();
   if (!content || plain.split(" ").filter(Boolean).length < 20)
     throw new ExtractError("no_content", "Instaparser did not find a readable article.");
   const images = Array.isArray(parsed.images) ? parsed.images.filter((v): v is string => typeof v === "string" && /^https:\/\//i.test(v)) : [];
