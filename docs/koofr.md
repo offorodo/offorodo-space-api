@@ -43,9 +43,9 @@ From Settings, choose a listed Koofr archive and type exactly `RESTORE TO NEW DA
 1. downloads the selected archive and verifies its SHA-256 sidecar;
 2. verifies the D1 export, manifest and all backed-up file hashes;
 3. creates a **new, separate D1 database** and imports the snapshot;
-4. restores the Blob and Koofr originals, then reads each object back and verifies its checksum.
+4. copies the Blob and Koofr originals under new unique paths, reads each object back and verifies its checksum, and rewrites the recovered D1 references to those new paths.
 
-This operation overwrites file objects at matching original paths in Blob and Koofr, so the confirmation is required. It does **not** overwrite the currently bound production D1 database or deploy anything. The workflow publishes the new database name and ID as a downloadable recovery artifact.
+The restore adds new objects to Blob and Koofr; it does not overwrite existing file objects. The explicit confirmation is still required because the workflow writes to live storage. It does **not** overwrite the currently bound production D1 database or deploy anything. The old objects remain until an administrator chooses to clean them up after cutover. The workflow publishes the new database name and ID as a downloadable recovery artifact.
 
 After reviewing the recovery result, an administrator can decide whether to change the D1 database ID in `wrangler.jsonc`, restore any required authentication setup (owner password, PIN locks, guest passes and provider credentials), and perform a separately authorized deployment. The old production database remains intact until that deliberate cutover.
 
@@ -53,4 +53,5 @@ CLI recovery remains available:
 1. `node scripts/koofr-backup.mjs pull daily/<archive-name> backup.tar.gz`
 2. Extract the archive into a directory and run `node scripts/backup.mjs verify <directory>`.
 3. Run `node scripts/restore-d1.mjs <directory>` to create and populate a new D1 database (requires the Cloudflare token).
-4. Run `node scripts/backup.mjs restore <directory> --confirm overwrite` to restore and verify file objects.
+4. Run `node scripts/backup.mjs restore <directory> --confirm restore` to copy and verify file objects under new paths and generate `restore-d1.sql`.
+5. Run `node scripts/restore-d1.mjs <directory>` to create and populate the new D1 database from `restore-d1.sql`.
