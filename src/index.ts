@@ -32,7 +32,8 @@ export interface Env {
   ARTICLE_STORAGE_LIMIT_BYTES?: string;
   /** Secrets. Koofr account email and an app password for WebDAV. */
   KOOFR_USER?: string;
-  KOOFR_APP_PASSWORD?: string;\n  /** Fine-grained GitHub token with Actions:write and Actions:read on this repository. */\n  GITHUB_ACTIONS_TOKEN?: string;
+  KOOFR_APP_PASSWORD?: string;
+  /** Fine-grained GitHub token with Actions:write and Actions:read on this repository. */\n  GITHUB_ACTIONS_TOKEN?: string;
 }
 
 const API_VERSION = "v1";
@@ -245,7 +246,9 @@ const app = {
       headers.set("x-api-version", "1");
       return new Response(reading.body, { status: reading.status, headers });
     }
-    const backups = await backupRoutes(request, env, url);\n    if (backups) return backups;\n    const library = await libraryRoutes(request, env, url);
+    const backups = await backupRoutes(request, env, url);
+    if (backups) return backups;
+    const library = await libraryRoutes(request, env, url);
     if (library) return library;
     const reader = await readerRoutes(request, env, url);
     if (reader) return reader;
