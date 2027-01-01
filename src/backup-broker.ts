@@ -61,7 +61,7 @@ async function blob(env: Env, pathname: string, method: "GET" | "PUT", request: 
 
 export async function backupBrokerRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
   if (!url.pathname.startsWith("/api/internal/backup/")) return null;
-  const workflow = url.pathname.includes("/restore/") || url.pathname.endsWith("/d1/create") || url.pathname.endsWith("/d1/import") ? "restore" : "backup";
+  const workflow = url.pathname.includes("/restore/") ? "restore" : "backup";
   if (!await verifyGitHubToken(request, workflow)) return fail(401);
   try {
     const path = url.pathname.slice("/api/internal/backup/".length);
@@ -74,14 +74,14 @@ export async function backupBrokerRoutes(request: Request, env: Env, url: URL): 
       if (data.result?.status === "complete" && data.result.result?.signed_url) return json({ status: "complete", signed_url: data.result.result.signed_url });
       return json({ status: "active", bookmark: data.result?.at_bookmark }, 202);
     }
-    if (path === "d1/create" && request.method === "POST") {
+    if (path === "restore/d1/create" && request.method === "POST") {
       const body = await request.json() as { name?: string };
       if (!body.name || !/^offorodo-restore-[0-9]{14}$/.test(body.name)) return fail(400);
       const response = await cf(env, `/accounts/${env.CF_ACCOUNT_ID}/d1/database`, { method: "POST", body: JSON.stringify({ name: body.name }) });
       const data = await response.json() as { success?: boolean; result?: { uuid?: string; name?: string } };
       return response.ok && data.success && data.result?.uuid ? json({ database_id: data.result.uuid, database_name: data.result.name }) : fail();
     }
-    if (path === "d1/import" && request.method === "POST") {
+    if (path === "restore/d1/import" && request.method === "POST") {
       const body = await request.json() as { database_id?: string; action?: string; etag?: string; filename?: string; bookmark?: string };
       if (!body.database_id || !/^[0-9a-f-]{36}$/.test(body.database_id) || !["init", "ingest", "poll"].includes(String(body.action))) return fail(400);
       const payload: Record<string, string> = { action: body.action };
