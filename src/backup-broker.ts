@@ -1,0 +1,112 @@
+import type { Env } from "./index";
+
+const AUDIENCE = "offorodo-backup";
+const REPOSITORY = "offorodo/offorodo-space-api";
+const REF = "refs/heads/main";
+const D1_ID = "647dd69b-6929-4083-9564-dd2e006d27cb";
+const CF_API = "https://api.cloudflare.com/client/v4";
+const KOofr = "https://app.koofr.net/dav/Koofr";
+const b64url = (value: string) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=")), c => c.charCodeAt(0));
+const decode = (value: string) => JSON.parse(new TextDecoder().decode(b64url(value))) as Record<string, unknown>;
+
+async function verifyGitHubToken(request: Request, workflow: "backup" | "restore") {
+  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) return false;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return false;
+    const header = decode(parts[0]);
+    const claims = decode(parts[1]);
+    const now = Math.floor(Date.now() / 1000);
+    if (header.alg !== "RS256" || typeof header.kid !== "string") return false;
+    if (claims.iss !== "https://token.actions.githubusercontent.com" || claims.aud !== AUDIENCE) return false;
+    if (claims.repository !== REPOSITORY || claims.ref !== REF) return false;
+    if (claims.workflow_ref !== `${REPOSITORY}/.github/workflows/${workflow}.yml@${REF}`) return false;
+    if (!["workflow_dispatch", "schedule"].includes(String(claims.event_name))) return false;
+    if (typeof claims.exp !== "number" || claims.exp <= now || typeof claims.iat !== "number" || claims.iat > now + 30 || now - claims.iat > 300) return false;
+    if (typeof claims.nbf === "number" && claims.nbf > now + 30) return false;
+    const jwksResponse = await fetch("https://token.actions.githubusercontent.com/.well-known/jwks");
+    if (!jwksResponse.ok) return false;
+    const jwks = await jwksResponse.json() as { keys?: JsonWebKey[] };
+    const jwk = jwks.keys?.find(key => (key as JsonWebKey & { kid?: string }).kid === header.kid);
+    if (!jwk) return false;
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    return crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64url(parts[2]), new TextEncoder().encode(parts[0] + "." + parts[1]));
+  } catch { return false; }
+}
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+}
+function fail(status = 502) { return json({ error: "backup_operation_failed" }, status); }
+function safePath(value: string | null) {
+  if (!value || value.length > 512 || value.includes("..") || value.startsWith("/") || value.includes("\\") || /[\u0000-\u001f]/.test(value)) return null;
+  return value;
+}
+async function cf(env: Env, path: string, init: RequestInit = {}) {
+  if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) throw new Error("not_configured");
+  return fetch(CF_API + path, { ...init, headers: { authorization: "Bearer " + env.CF_API_TOKEN, ...(init.body instanceof FormData ? {} : { "content-type": "application/json" }), ...init.headers } });
+}
+async function blob(env: Env, pathname: string, method: "GET" | "PUT", request: Request) {
+  if (!env.BLOB_READ_WRITE_TOKEN) return fail(503);
+  const { get, put } = await import("@vercel/blob");
+  if (method === "GET") {
+    const result = await get(pathname, { access: "private", token: env.BLOB_READ_WRITE_TOKEN, useCache: false });
+    if (!result?.stream) return fail(404);
+    return new Response(result.stream, { headers: { "content-type": result.blob.contentType || "application/octet-stream", "cache-control": "no-store" } });
+  }
+  const result = await put(pathname, request.body, { access: "private", token: env.BLOB_READ_WRITE_TOKEN, addRandomSuffix: false, contentType: request.headers.get("content-type") || "application/octet-stream" });
+  return json({ pathname: result.pathname, size: result.size });
+}
+
+export async function backupBrokerRoutes(request: Request, env: Env, url: URL): Promise<Response | null> {
+  if (!url.pathname.startsWith("/api/internal/backup/")) return null;
+  const workflow = url.pathname.includes("/restore/") || url.pathname.endsWith("/d1/create") || url.pathname.endsWith("/d1/import") ? "restore" : "backup";
+  if (!await verifyGitHubToken(request, workflow)) return fail(401);
+  try {
+    const path = url.pathname.slice("/api/internal/backup/".length);
+    if (path === "d1/export" && request.method === "POST") {
+      const body = await request.json().catch(() => ({})) as { bookmark?: string };
+      const response = await cf(env, `/accounts/${env.CF_ACCOUNT_ID}/d1/database/${D1_ID}/export`, { method: "POST", body: JSON.stringify({ output_format: "polling", ...(body.bookmark ? { current_bookmark: body.bookmark } : {}) }) });
+      const data = await response.json() as { success?: boolean; result?: { status?: string; at_bookmark?: string; result?: { signed_url?: string }; error?: string } };
+      if (!response.ok || !data.success) return fail();
+      if (data.result?.status === "error") return fail(502);
+      if (data.result?.status === "complete" && data.result.result?.signed_url) return json({ status: "complete", signed_url: data.result.result.signed_url });
+      return json({ status: "active", bookmark: data.result?.at_bookmark }, 202);
+    }
+    if (path === "d1/create" && request.method === "POST") {
+      const body = await request.json() as { name?: string };
+      if (!body.name || !/^offorodo-restore-[0-9]{14}$/.test(body.name)) return fail(400);
+      const response = await cf(env, `/accounts/${env.CF_ACCOUNT_ID}/d1/database`, { method: "POST", body: JSON.stringify({ name: body.name }) });
+      const data = await response.json() as { success?: boolean; result?: { uuid?: string; name?: string } };
+      return response.ok && data.success && data.result?.uuid ? json({ database_id: data.result.uuid, database_name: data.result.name }) : fail();
+    }
+    if (path === "d1/import" && request.method === "POST") {
+      const body = await request.json() as { database_id?: string; action?: string; etag?: string; filename?: string; bookmark?: string };
+      if (!body.database_id || !/^[0-9a-f-]{36}$/.test(body.database_id) || !["init", "ingest", "poll"].includes(String(body.action))) return fail(400);
+      const payload: Record<string, string> = { action: body.action };
+      if (body.action === "init" && body.etag && /^[a-f0-9]{32}$/.test(body.etag)) payload.etag = body.etag;
+      else if (body.action === "ingest" && body.etag && body.filename) { payload.etag = body.etag; payload.filename = body.filename; }
+      else if (body.action === "poll" && body.bookmark) payload.current_bookmark = body.bookmark;
+      else return fail(400);
+      const response = await cf(env, `/accounts/${env.CF_ACCOUNT_ID}/d1/database/${body.database_id}/import`, { method: "POST", body: JSON.stringify(payload) });
+      const data = await response.json() as { success?: boolean; result?: Record<string, unknown> };
+      return response.ok && data.success ? json(data.result) : fail();
+    }
+    if (path === "koofr" && ["GET", "PUT", "DELETE"].includes(request.method)) {
+      if (!env.KOOFR_USER || !env.KOOFR_APP_PASSWORD) return fail(503);
+      const pathname = safePath(url.searchParams.get("path"));
+      if (!pathname || !(/^(koofr\/[0-9a-f-]{36}(\.[a-z0-9]{1,8})?|Offorodo\/backups\/(daily|weekly|monthly)\/offorodo-[\w-]+\.tar\.gz(\.sha256)?)$/i.test(pathname))) return fail(400);
+      const remote = pathname.startsWith("koofr/") ? `${KOofr}/Offorodo/library/${pathname.slice(6)}` : `${KOofr}/${pathname}`;
+      const response = await fetch(remote, { method: request.method, headers: { authorization: "Basic " + btoa(env.KOOFR_USER + ":" + env.KOOFR_APP_PASSWORD), ...(request.body ? { "content-type": "application/octet-stream" } : {}) }, body: request.method === "PUT" ? request.body : undefined });
+      if (!response.ok) return fail(response.status === 404 ? 404 : 502);
+      return request.method === "GET" ? new Response(response.body, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } }) : json({ ok: true });
+    }
+    if (path === "blob" && ["GET", "PUT"].includes(request.method)) {
+      const pathname = safePath(url.searchParams.get("pathname"));
+      if (!pathname || !/^(articles|library|restored)\/[A-Za-z0-9_./-]{1,480}$/.test(pathname)) return fail(400);
+      return await blob(env, pathname, request.method as "GET" | "PUT", request);
+    }
+    return fail(404);
+  } catch { return fail(502); }
+}
