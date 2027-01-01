@@ -61,6 +61,7 @@ Replies are `{ "data": ... }` or `{ "error": { "code", "message" } }`.
 - A highlight keeps the `content_sha256` it was made on, so moved offsets can be detected.
 - `POST /reading/save` accepts optional browser-extracted article content. When supplied, the Worker stores it directly and does not fetch the publisher URL; without it, the existing server extractor remains the fallback.
 - Browser-clipped content uses the same private Blob storage, size limit, URL de-duplication, and highlight-preserving Reading entry as other saves.
+- The save response includes `browser_content_saved: true` when the supplied content was stored, allowing extensions to fall back to the existing `/bookmarks/:id/content` route against older Workers.
 
 ## Statistics
 
