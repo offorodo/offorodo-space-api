@@ -340,7 +340,7 @@ describe("Reading is separate from Bookmarks", () => {
     expect(endpoint).toBe("https://www.instaparser.com/api/1/article");
     expect((init as RequestInit).headers).toMatchObject({ Authorization: "Bearer instaparser-test-key" });
     expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({ url: "https://example.test/clean-story", output: "markdown", use_cache: true });
-    const article = await call("GET", \`reading/bookmarks/\${saved.data.id}/content\`);
+    const article = await call("GET", `reading/bookmarks/${saved.data.id}/content`);
     expect(article.data).toMatchObject({ format: "markdown" });
     expect(article.data.content).toContain("# Clean story");
     expect((await call("GET", "reading/library")).data[0]).toMatchObject({
