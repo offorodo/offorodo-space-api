@@ -8,7 +8,7 @@ import { libraryRoutes } from "./library";
 import { readerRoutes } from "./reader";
 import { readingRoutes } from "./reading";
 import { purgeBlobs } from "./blob";
-import { GUEST_PREFIX, guestArea, guestRoutes, parseSections, sectionOfItem } from "./guest";
+import { GUEST_PREFIX, forGuest, guestArea, guestRoutes, parseSections, sectionOfItem } from "./guest";
 
 export interface Env {
   DB: D1Database;
@@ -674,8 +674,8 @@ const app = {
             // `?include=content` saves the dashboard one request per note.
             const content = url.searchParams.get("include") === "content" ? "content," : "";
             const rows = await env.DB.prepare(`SELECT id,vault_id,path,${content}current_version AS revision,updated_at,note_color AS color,note_lock_salt AS lock_salt,note_lock_hash AS lock_hash FROM files WHERE vault_id = (SELECT id FROM vaults WHERE id = ? AND user_id = ?) AND kind = 'file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 500`)
-              .bind(notesMatch[1], session.user_id).all();
-            response = json({ data: rows.results, page: { limit: 500, next_cursor: null, has_more: false } });
+              .bind(notesMatch[1], session.user_id).all<Record<string, unknown>>();
+            response = json({ data: session.guest ? rows.results.map(forGuest) : rows.results, page: { limit: 500, next_cursor: null, has_more: false } });
           }
         }
       } else if (url.pathname.startsWith("/api/v1/notes/") && request.method === "GET") {
@@ -689,7 +689,7 @@ const app = {
             FROM files f JOIN vaults v ON v.id=f.vault_id
             WHERE f.id=? AND v.user_id=? AND v.deleted_at IS NULL AND f.kind='file'
               AND f.deleted_at IS NULL AND lower(f.name) LIKE '%.md'`).bind(noteId, session.user_id).first();
-          response = note ? json({ data: note }) : error("not_found", "Note not found.", 404);
+          response = note ? json({ data: session.guest ? forGuest(note as Record<string, unknown>) : note }) : error("not_found", "Note not found.", 404);
         }
       } else if (notesMatch && request.method === "POST") {
         const checked = await requireMutation(request, env);

@@ -11,11 +11,12 @@ export async function readerRoutes(request: Request, env: Env, url: URL): Promis
   const one = url.pathname.match(/^\/api\/v1\/marks\/([\w-]+)$/);
   if (!list && !one) return null;
   const read = request.method === "GET";
-  let userId: string;
+  let userId: string, guest = false;
   if (read) {
     const session = await currentSession(request, env);
     if (!session) return fail(401);
     userId = session.user_id;
+    guest = !!session.guest;
   } else {
     const checked = await requireMutation(request, env);
     if (checked.response) return checked.response;
@@ -27,6 +28,8 @@ export async function readerRoutes(request: Request, env: Env, url: URL): Promis
   if (list) {
     const noteId = list[1]!;
     if (!await env.DB.prepare(LIVE_NOTE).bind(noteId, userId).first()) return fail(404);
+    // Marks quote the note, so a locked note shows a guest none.
+    if (read && guest && await env.DB.prepare("SELECT 1 AS locked FROM files WHERE id=? AND note_lock_hash<>''").bind(noteId).first()) return reply([]);
     if (read) return reply((await env.DB.prepare(`SELECT ${COLS} FROM reader_marks WHERE note_id=? AND user_id=? ORDER BY start LIMIT 500`).bind(noteId, userId).all()).results);
     if (request.method !== "POST") return fail(405);
     const { kind, start } = body;

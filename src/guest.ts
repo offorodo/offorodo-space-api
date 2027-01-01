@@ -52,6 +52,11 @@ export function guestArea(method: string, path: string, sections: readonly strin
 
 export const parseSections = (value: unknown): Section[] => SECTIONS.filter((s) => Array.isArray(value) && value.includes(s));
 
+/** A PIN-locked note stays closed to guests: no text, and no PIN hash to guess against. */
+export function forGuest({ lock_salt: _, lock_hash, ...note }: Record<string, unknown>) {
+  return lock_hash ? { ...note, ...("content" in note ? { content: "" } : {}), content_sha256: undefined, locked: true } : note;
+}
+
 /** Which section a collection item comes from. */
 export const sectionOfItem: Record<string, Section> = { note: "notes", bookmark: "bookmarks", project: "projects" };
 

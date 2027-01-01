@@ -907,3 +907,4 @@ Limits: 45 provider requests per account per sync. Per-resource details that don
 
 A guest session may call only what `GUEST_ALLOWED` in `src/guest.ts` lists. Everything else is `403 guest_forbidden`. A new route is closed to guests until it is added there.
 Changing, recovering or resetting the owner password cancels every pass.
+For a guest, a PIN-locked note carries `locked: true` and no text, marks or PIN hash.

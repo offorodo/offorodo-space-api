@@ -207,6 +207,26 @@ describe("what a guest can do", () => {
   });
 });
 
+describe("PIN-locked notes", () => {
+  it("never send their text, marks or PIN hash to a guest", async () => {
+    const vault = (await call("POST", "/api/v1/vaults", { name: "Notes" })).data.id;
+    const note = (await call("POST", `/api/v1/vaults/${vault}/notes`, { path: "/diary.md", content: "very secret words" })).data.id;
+    await call("POST", `/api/v1/notes/${note}/marks`, { kind: "highlight", start: 0, quote: "very secret" });
+    const lock = { salt: "salt-1", hash: "a".repeat(64) };
+    expect((await call("PATCH", `/api/v1/notes/${note}/meta`, { lock })).status).toBe(204);
+    await asGuest(["notes"]);
+    for (const path of [`/api/v1/vaults/${vault}/notes?include=content`, `/api/v1/notes/${note}`, `/api/v1/notes/${note}/marks`]) {
+      const text = JSON.stringify((await call("GET", path)).data);
+      expect(text, path).not.toContain("secret");
+      expect(text, path).not.toContain(lock.hash);
+    }
+    expect((await call("GET", `/api/v1/notes/${note}`)).data.locked).toBe(true);
+    expect((await call("PATCH", `/api/v1/notes/${note}/meta`, { lock: null })).status).toBe(403);
+    as(owner);
+    expect((await call("GET", `/api/v1/notes/${note}`)).data).toMatchObject({ content: "very secret words", lock_hash: lock.hash });
+  });
+});
+
 describe("ending a temporary password", () => {
   const vaults = async () => (await call("GET", "/api/v1/vaults")).status;
 
