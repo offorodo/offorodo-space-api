@@ -95,13 +95,19 @@ async function koofrAssemble(env: Env, workflow: "backup" | "restore", request: 
     const existing = await fetch(koofrRemote(path), { method: "HEAD", headers });
     if (existing.status !== 404) return fail(existing.ok ? 409 : 502);
   }
+  return (await joinParts(env, body.upload, body.parts!, body.size!, koofrRemote(path))) ? json({ ok: true }) : fail();
+}
+
+/** Streams uploaded parts into one Koofr file, then removes them. Also used by the Drive. */
+export async function joinParts(env: Env, upload: string, parts: number, size: number, target: string) {
+  const headers = { authorization: koofrAuth(env) };
   // Workers need the length up front to send a streamed body; Node (tests) has no FixedLengthStream.
   const Fixed = (globalThis as { FixedLengthStream?: new (length: number) => TransformStream }).FixedLengthStream;
-  const { readable, writable } = Fixed ? new Fixed(body.size!) : new TransformStream();
+  const { readable, writable } = Fixed ? new Fixed(size) : new TransformStream();
   const joined = (async () => {
     try {
-      for (let i = 0; i < body.parts!; i++) {
-        const part = await fetch(partUrl(body.upload!, i), { headers });
+      for (let i = 0; i < parts; i++) {
+        const part = await fetch(partUrl(upload, i), { headers });
         if (!part.ok || !part.body) throw new Error("missing_part");
         await part.body.pipeTo(writable, { preventClose: true });
       }
@@ -109,11 +115,11 @@ async function koofrAssemble(env: Env, workflow: "backup" | "restore", request: 
     } catch (error) { await writable.abort(error).catch(() => {}); throw error; }
   })();
   const [sent] = await Promise.all([
-    fetch(koofrRemote(path), { method: "PUT", headers: { ...headers, "content-type": "application/octet-stream" }, body: readable, duplex: "half" } as RequestInit),
+    fetch(target, { method: "PUT", headers: { ...headers, "content-type": "application/octet-stream" }, body: readable, duplex: "half" } as RequestInit),
     joined,
   ]);
-  for (let i = 0; i < body.parts!; i++) await fetch(partUrl(body.upload, i), { method: "DELETE", headers }).catch(() => {});
-  return sent.ok ? json({ ok: true }) : fail();
+  for (let i = 0; i < parts; i++) await fetch(partUrl(upload, i), { method: "DELETE", headers }).catch(() => {});
+  return sent.ok;
 }
 
 /** Large Blob restores use Vercel's own multipart upload. */

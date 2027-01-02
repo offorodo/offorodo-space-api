@@ -5,6 +5,7 @@ import { ownerRoutes, recordActivity } from "./owner";
 import { forgot, type Context } from "./recovery";
 import { hit } from "./security";
 import { libraryRoutes } from "./library";
+import { driveRoutes } from "./drive";
 import { backupRoutes } from "./backups";
 import { backupBrokerRoutes } from "./backup-broker";
 import { readerRoutes } from "./reader";
@@ -263,6 +264,8 @@ const app = {
     if (backups) return backups;
     const library = await libraryRoutes(request, env, url);
     if (library) return library;
+    const drive = await driveRoutes(request, env, url);
+    if (drive) return drive;
     const reader = await readerRoutes(request, env, url);
     if (reader) return reader;
     const owned = await guestRoutes(request, env, url) ?? await ownerRoutes(request, env, url);

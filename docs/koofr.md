@@ -19,7 +19,15 @@ The restore workflow runs the scripts from `main`; it treats the archive as data
 
 The existing Library UI and D1 metadata remain authoritative. Owner uploads over 20 MB and supported document/archive types (PDF, EPUB, M4B and archives) are routed to Koofr; other files remain in private Vercel Blob. Koofr originals live under `Offorodo/library`. Library API operations keep provider paths server-side; credentials never reach the browser.
 
-Do not rename or move objects directly in Koofr or Blob: the Library database stores their paths. The Settings storage panel reports the per-provider Library file counts and sizes. Koofr quota is shown only when the WebDAV server returns quota properties.
+Do not rename or move objects directly in `Offorodo/library` or Blob: the Library database stores their paths. The Settings storage panel reports the per-provider Library file counts and sizes. Koofr quota is shown only when the WebDAV server returns quota properties.
+
+## Drive
+
+The Library page's Drive is a live view of `Offorodo/Drive` in Koofr: Koofr is the only record, so anything added, renamed or moved over WebDAV appears there. Every new upload from the Library goes here. Connect a WebDAV client to `https://app.koofr.net/dav/Koofr/Offorodo/Drive` with the Koofr account email and a Koofr app password.
+
+Deleting in the Drive moves the item to `Offorodo/Trash`. Deleting over WebDAV skips that. Adding a Drive file to the homepage copies it into `Offorodo/library`, so later changes in the Drive do not affect the published copy. Only the owner can use the Drive. Uploads over 90 MB are sent in 50 MB parts, up to 1 GB.
+
+Drive files are **not** included in the backup archives.
 
 ## Automated backups
 
