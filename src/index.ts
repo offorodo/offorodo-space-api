@@ -769,6 +769,38 @@ const app = {
             response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : error("not_found", "Note not found.", 404);
           }
         }
+      } else if (/^\/api\/v1\/notes\/[^/]+\/vault$/.test(url.pathname) && request.method === "PATCH") {
+        const checked = await requireMutation(request, env);
+        if (checked.response) response = checked.response;
+        else {
+          const noteId = url.pathname.split("/")[4]!;
+          const userId = checked.session.user_id;
+          const body = await bodyJson(request);
+          const vaultId = typeof body?.vault_id === "string" ? body.vault_id : "";
+          const owned = "id=? AND kind='file' AND lower(name) LIKE '%.md' AND deleted_at IS NULL AND vault_id IN (SELECT id FROM vaults WHERE user_id=? AND deleted_at IS NULL)";
+          const note = await env.DB.prepare(`SELECT name FROM files WHERE ${owned}`).bind(noteId, userId).first<{ name: string }>();
+          const vault = vaultId ? await env.DB.prepare("SELECT id FROM vaults WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(vaultId, userId).first() : null;
+          if (!vaultId) response = error("validation_failed", "Send the vault to move the note to.", 422);
+          else if (!note) response = error("not_found", "Note not found.", 404);
+          else if (!vault) response = error("not_found", "Vault not found.", 404);
+          else {
+            const taken = error("conflict", "A note with that title already exists in this vault.", 409);
+            // One statement, so a title cannot be taken between the check and the move. updated_at is left alone.
+            // Folder and position belong to the old vault. "" and 0 mean cleared; NULL would let another device send its old copy back.
+            const move = (place: string) => env.DB.prepare(`UPDATE files SET vault_id=?${place} WHERE ${owned} AND NOT EXISTS (SELECT 1 FROM files o WHERE o.vault_id=? AND o.id<>? AND o.deleted_at IS NULL AND lower(o.name)=lower(?))`)
+              .bind(vaultId, noteId, userId, vaultId, noteId, note.name).run();
+            try {
+              const result = await move(",note_folder='',note_sort=0").catch((e) => {
+                if (!String(e).includes("no such column")) throw e;
+                return move("");
+              });
+              response = result.meta.changes ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } }) : taken;
+            } catch (e) {
+              if (!String(e).includes("UNIQUE")) throw e;
+              response = taken;
+            }
+          }
+        }
       } else if (url.pathname.startsWith("/api/v1/notes/") && (request.method === "PATCH" || request.method === "DELETE")) {
         const checked = await requireMutation(request, env);
         if (checked.response) response = checked.response;
