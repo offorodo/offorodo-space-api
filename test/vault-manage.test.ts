@@ -79,3 +79,17 @@ describe("vault rename and delete", () => {
     expect((await call("POST", "/api/v1/vaults", { name: "Work" })).status).toBe(201);
   });
 });
+
+describe("bookmark vaults", () => {
+  it("are separate from note vaults and move their bookmarks on delete", async () => {
+    await call("POST", "/api/v1/vaults", { name: "Notes only" });
+    const first = (await call("GET", "/api/v1/bookmark-vaults")).data[0].id;
+    const second = (await call("POST", "/api/v1/bookmark-vaults", { name: "Work" })).data.id;
+    const mark = (await call("POST", "/api/v1/bookmarks", { title: "a", url: "https://a.test", vault_id: second })).data.id;
+    expect((await call("PATCH", `/api/v1/bookmark-vaults/${second}`, { name: "Office" })).status).toBe(204);
+    expect((await call("DELETE", `/api/v1/bookmark-vaults/${second}`)).status).toBe(204);
+    expect((db.prepare("SELECT vault_id FROM bookmarks WHERE id=?").get(mark) as any).vault_id).toBe(first);
+    expect((await call("DELETE", `/api/v1/bookmark-vaults/${first}`)).status).toBe(409);
+    expect((await call("GET", "/api/v1/vaults")).data).toHaveLength(1);
+  });
+});

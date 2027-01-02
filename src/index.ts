@@ -368,12 +368,59 @@ const app = {
             await env.DB.batch([
               // Trashed notes move on, so they can still be restored.
               env.DB.prepare("UPDATE files SET vault_id=? WHERE vault_id=? AND deleted_at IS NOT NULL").bind(other.id, vaultId),
-              env.DB.prepare("UPDATE bookmarks SET vault_id=NULL WHERE vault_id=? AND user_id=?").bind(vaultId, userId),
               // The suffix frees the name for a new vault.
               env.DB.prepare("UPDATE vaults SET deleted_at=?, name=name||' #'||id WHERE id=? AND user_id=?").bind(new Date().toISOString(), vaultId, userId),
             ]);
             response = done();
           }
+        }
+      }
+    } else if (url.pathname === "/api/v1/bookmark-vaults" && request.method === "GET") {
+      const session = await currentSession(request, env);
+      if (!session) response = error("unauthenticated", "Sign in to continue.", 401);
+      else {
+        const list = () => env.DB.prepare("SELECT id,name,created_at FROM bookmark_vaults WHERE user_id=? ORDER BY created_at").bind(session.user_id).all();
+        let rows = (await list()).results;
+        if (!rows.length) {
+          await env.DB.prepare("INSERT OR IGNORE INTO bookmark_vaults (id,user_id,name,created_at) VALUES (?,?,'Bookmarks',?)").bind(id("bvl"), session.user_id, new Date().toISOString()).run();
+          rows = (await list()).results;
+        }
+        response = json({ data: rows });
+      }
+    } else if (/^\/api\/v1\/bookmark-vaults(\/[^/]+)?$/.test(url.pathname) && ["POST", "PATCH", "DELETE"].includes(request.method)) {
+      const checked = await requireMutation(request, env);
+      if (checked.response) response = checked.response;
+      else {
+        const vaultId = url.pathname.split("/")[4];
+        const userId = checked.session.user_id;
+        const done = () => new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+        const body = request.method === "DELETE" ? null : await bodyJson(request);
+        const name = typeof body?.name === "string" ? body.name.trim() : "";
+        const taken = () => error("conflict", "A vault with that name already exists.", 409);
+        const invalid = () => error("validation_failed", "Vault name is required (200 characters maximum).", 422);
+        const owned = vaultId ? await env.DB.prepare("SELECT id FROM bookmark_vaults WHERE id=? AND user_id=?").bind(vaultId, userId).first() : null;
+        if ((request.method === "POST") === !!vaultId) response = error("not_found", "Route not found.", 404);
+        else if (vaultId && !owned) response = error("not_found", "Vault not found.", 404);
+        else if (request.method === "DELETE") {
+          const other = await env.DB.prepare("SELECT id FROM bookmark_vaults WHERE user_id=? AND id<>? ORDER BY created_at LIMIT 1").bind(userId, vaultId).first<{ id: string }>();
+          if (!other) response = error("conflict", "You cannot delete your only vault.", 409);
+          else {
+            await env.DB.batch([
+              env.DB.prepare("UPDATE bookmarks SET vault_id=? WHERE vault_id=? AND user_id=?").bind(other.id, vaultId, userId),
+              env.DB.prepare("DELETE FROM bookmark_vaults WHERE id=? AND user_id=?").bind(vaultId, userId),
+            ]);
+            response = done();
+          }
+        } else if (!name || name.length > 200) response = invalid();
+        else {
+          try {
+            if (vaultId) { await env.DB.prepare("UPDATE bookmark_vaults SET name=? WHERE id=? AND user_id=?").bind(name, vaultId, userId).run(); response = done(); }
+            else {
+              const made = { id: id("bvl"), name, created_at: new Date().toISOString() };
+              await env.DB.prepare("INSERT INTO bookmark_vaults (id,user_id,name,created_at) VALUES (?,?,?,?)").bind(made.id, userId, name, made.created_at).run();
+              response = json({ data: made }, 201);
+            }
+          } catch (e) { if (!String(e).includes("UNIQUE")) throw e; response = taken(); }
         }
       }
     } else if (url.pathname === "/api/v1/vaults" && request.method === "POST") {
@@ -589,7 +636,7 @@ const app = {
           const tags = Array.isArray(body?.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 30) : [];
           const vaultId = typeof body?.vault_id === "string" && body.vault_id ? body.vault_id : null;
           if (!title || title.length > 200 || !validUrl(target)) response = error("validation_failed", "Enter a title and valid HTTP(S) URL.", 422);
-          else if (vaultId && !await env.DB.prepare("SELECT id FROM vaults WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(vaultId, checked.session.user_id).first()) response = error("not_found", "Vault not found.", 404);
+          else if (vaultId && !await env.DB.prepare("SELECT id FROM bookmark_vaults WHERE id=? AND user_id=?").bind(vaultId, checked.session.user_id).first()) response = error("not_found", "Vault not found.", 404);
           else {
             const bookmarkId = id("bkm");
             const now = new Date().toISOString();
@@ -617,7 +664,7 @@ const app = {
             const tags = Array.isArray(body.tags) ? body.tags.filter((tag): tag is string => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).slice(0, 30) : JSON.parse(String(existing.tags_json)) as string[];
             const vaultId = typeof body.vault_id === "string" && body.vault_id ? body.vault_id : (existing.vault_id as string | null) ?? null;
             if (!title || title.length > 200 || !validUrl(target)) response = error("validation_failed", "Enter a title and valid HTTP(S) URL.", 422);
-            else if (vaultId !== (existing.vault_id ?? null) && !await env.DB.prepare("SELECT id FROM vaults WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(vaultId, checked.session.user_id).first()) response = error("not_found", "Vault not found.", 404);
+            else if (vaultId !== (existing.vault_id ?? null) && !await env.DB.prepare("SELECT id FROM bookmark_vaults WHERE id=? AND user_id=?").bind(vaultId, checked.session.user_id).first()) response = error("not_found", "Vault not found.", 404);
             else {
               const now = new Date().toISOString();
               const description = typeof body.description === "string" ? body.description.slice(0, 2000) : String(existing.description ?? "");

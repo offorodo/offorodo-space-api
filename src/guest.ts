@@ -28,7 +28,10 @@ export const GUEST_ALLOWED: Record<"always" | Section, string[]> = {
     "GET /api/v1/vaults/:id/notes", "POST /api/v1/vaults/:id/notes",
     "GET /api/v1/notes/:id", "GET /api/v1/notes/:id/marks",
   ],
-  bookmarks: ["GET /api/v1/bookmarks", "POST /api/v1/bookmarks"],
+  bookmarks: [
+    "GET /api/v1/bookmarks", "POST /api/v1/bookmarks",
+    "GET /api/v1/bookmark-vaults", "POST /api/v1/bookmark-vaults",
+  ],
   projects: ["GET /api/v1/projects", "POST /api/v1/projects"],
   collections: [
     "GET /api/v1/collections", "POST /api/v1/collections",
