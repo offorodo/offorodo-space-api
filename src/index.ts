@@ -338,6 +338,41 @@ const app = {
         const result = await env.DB.prepare("SELECT id,name,description,created_at,updated_at FROM vaults WHERE user_id = ? AND deleted_at IS NULL ORDER BY updated_at DESC").bind(session.user_id).all();
         response = json({ data: result.results, page: { limit: 50, next_cursor: null, has_more: false } });
       }
+    } else if (/^\/api\/v1\/vaults\/[^/]+$/.test(url.pathname) && (request.method === "PATCH" || request.method === "DELETE")) {
+      const checked = await requireMutation(request, env);
+      if (checked.response) response = checked.response;
+      else {
+        const vaultId = url.pathname.split("/")[4]!;
+        const userId = checked.session.user_id;
+        const done = () => new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+        const vault = await env.DB.prepare("SELECT id FROM vaults WHERE id=? AND user_id=? AND deleted_at IS NULL").bind(vaultId, userId).first();
+        if (!vault) response = error("not_found", "Vault not found.", 404);
+        else if (request.method === "PATCH") {
+          const body = await bodyJson(request);
+          const name = typeof body?.name === "string" ? body.name.trim() : "";
+          if (!name || name.length > 200) response = error("validation_failed", "Vault name is required (200 characters maximum).", 422);
+          else {
+            // updated_at is left alone, so renaming does not reorder the list.
+            try { await env.DB.prepare("UPDATE vaults SET name=? WHERE id=? AND user_id=?").bind(name, vaultId, userId).run(); response = done(); }
+            catch (e) { if (!String(e).includes("UNIQUE")) throw e; response = error("conflict", "A vault with that name already exists.", 409); }
+          }
+        } else {
+          const other = await env.DB.prepare("SELECT id FROM vaults WHERE user_id=? AND deleted_at IS NULL AND id<>? ORDER BY created_at LIMIT 1").bind(userId, vaultId).first<{ id: string }>();
+          const used = await env.DB.prepare("SELECT id FROM files WHERE vault_id=? AND deleted_at IS NULL LIMIT 1").bind(vaultId).first();
+          if (!other) response = error("conflict", "You cannot delete your only vault.", 409);
+          else if (used) response = error("conflict", "Move or delete the notes in this vault first.", 409);
+          else {
+            await env.DB.batch([
+              // Trashed notes move on, so they can still be restored.
+              env.DB.prepare("UPDATE files SET vault_id=? WHERE vault_id=? AND deleted_at IS NOT NULL").bind(other.id, vaultId),
+              env.DB.prepare("UPDATE bookmarks SET vault_id=NULL WHERE vault_id=? AND user_id=?").bind(vaultId, userId),
+              // The suffix frees the name for a new vault.
+              env.DB.prepare("UPDATE vaults SET deleted_at=?, name=name||' #'||id WHERE id=? AND user_id=?").bind(new Date().toISOString(), vaultId, userId),
+            ]);
+            response = done();
+          }
+        }
+      }
     } else if (url.pathname === "/api/v1/vaults" && request.method === "POST") {
       const checked = await requireMutation(request, env);
       if (checked.response) response = checked.response;
