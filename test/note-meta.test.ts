@@ -86,4 +86,24 @@ describe("note colour and lock", () => {
     expect((await call("PATCH", "/api/v1/notes/fil_none/meta", { color: "sage" })).status).toBe(404);
     expect((await call("PATCH", "/api/v1/notes/fil_none/meta", { color: "sage" }, false)).status).toBe(401);
   });
+
+  it("saves a folder and a position, and refuses bad ones", async () => {
+    const vault = (await call("POST", "/api/v1/vaults", { name: "Personal" })).data;
+    const note = (await call("POST", `/api/v1/vaults/${vault.id}/notes`, { path: "/a.md", content: "x" })).data;
+    const read = async () => (await call("GET", `/api/v1/vaults/${vault.id}/notes`)).data[0];
+    expect(await read()).toMatchObject({ folder: null, sort: null });
+    expect((await call("PATCH", `/api/v1/notes/${note.id}/meta`, { folder: "Work", sort: 1024 })).status).toBe(204);
+    expect(await read()).toMatchObject({ folder: "Work", sort: 1024, updated_at: note.updated_at });
+    expect((await call("GET", `/api/v1/notes/${note.id}`)).data).toMatchObject({ folder: "Work", sort: 1024 });
+    for (const bad of [{ folder: "x".repeat(41) }, { sort: -1 }, { sort: 1.5 }, { folder: 3 }])
+      expect((await call("PATCH", `/api/v1/notes/${note.id}/meta`, bad)).status).toBe(422);
+  });
+
+  it("still lists notes before the folder migration is applied", async () => {
+    const vault = (await call("POST", "/api/v1/vaults", { name: "Personal" })).data;
+    const note = (await call("POST", `/api/v1/vaults/${vault.id}/notes`, { path: "/a.md", content: "x" })).data;
+    db.exec("ALTER TABLE files DROP COLUMN note_folder; ALTER TABLE files DROP COLUMN note_sort;");
+    expect((await call("GET", `/api/v1/vaults/${vault.id}/notes`)).data).toHaveLength(1);
+    expect((await call("GET", `/api/v1/notes/${note.id}`)).status).toBe(200);
+  });
 });
