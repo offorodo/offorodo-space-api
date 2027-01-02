@@ -93,7 +93,7 @@ describe("existing bookmark API", () => {
   it("returns the same fields and keeps the tag index in step", async () => {
     const id = (await call("POST", "bookmarks", { title: "A page", url: "https://example.test/a", tags: ["a", "b"] })).data.id;
     const listed = (await call("GET", "bookmarks")).data[0];
-    expect(Object.keys(listed)).toEqual(["id", "title", "url", "description", "tags_json", "visibility", "category", "sort_order", "created_at", "updated_at"]);
+    expect(Object.keys(listed)).toEqual(["id", "title", "url", "description", "tags_json", "visibility", "category", "sort_order", "created_at", "updated_at", "vault_id"]);
     await call("PATCH", `bookmarks/${id}`, { tags: ["b", "c"] });
     db.prepare("UPDATE bookmarks SET kind='reading' WHERE id=?").run(id);
     expect((await call("GET", "reading/tags")).data.map((t: any) => t.name)).toEqual(["b", "c"]);
